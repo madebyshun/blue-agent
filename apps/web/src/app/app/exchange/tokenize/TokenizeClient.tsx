@@ -10,6 +10,7 @@ import ExchangeHeader from "../ExchangeHeader";
 import MarketsHeader from "../../markets/MarketsHeader";
 import {
   QUADRA_FACTORY_V3 as FACTORY, QUADRA_V3_ABI as ABI, QUADRA_V3_EXPECTS as EXPECT, BLUE_REFERRER, ETH_QUOTE,
+  QUADRA_CRYPTO_QUOTES, resolveQuadraCryptoQuote,
   REVENUE_SHARE_DEPLOYER as RSD, REVENUE_SHARE_DEPLOYER_ABI as RSD_ABI, MAX_AGENT_BPS, stakerWording,
   ERC20_MIN_ABI, coinProblem, coinContractUri, newSalt, type CoinDraft,
 } from "@/lib/agent-coin";
@@ -25,30 +26,53 @@ const label = "text-[13px] text-[#94A3B8]";
 const card = "rounded-[14px] border border-[#1A1A2E] bg-[#0D0D14] px-4 py-3.5";
 
 type Step = { s: "idle" | "busy" | "done" | "error"; msg?: string; hash?: string };
-/** What a coin can pair with: ETH, or a Coinbase stock on Base the factory has enabled. */
-interface Pair { address: `0x${string}`; symbol: string; decimals: number }
-const ETH_PAIR: Pair = { address: ETH_QUOTE, symbol: "ETH", decimals: 18 };
+/** What a coin can pair with: ETH, an enabled Base crypto ERC-20, or an enabled Coinbase B20 stock. */
+interface Pair { address: `0x${string}`; symbol: string; name: string; decimals: number; category: "crypto" | "stock" }
+const ETH_PAIR: Pair = { address: ETH_QUOTE, symbol: "ETH", name: "Ether", decimals: 18, category: "crypto" };
 interface Check { ok: boolean; why: string[]; referrerOk: boolean; pairs: Pair[] }
 
 /** Every constant the page states is read back from the deployed factory first (Quadra's rule 16). */
-async function preflight(): Promise<Check> {
+async function preflight(extraPairAddress?: string): Promise<Check> {
   const why: string[] = [];
-  const [low, high, creator, ref, eth, approved, stocks] = await Promise.all([
+  const [low, high, creator, ref, eth, approved, cryptos, stocks] = await Promise.all([
     pub.readContract({ address: FACTORY, abi: ABI, functionName: "FEE_LOW" }),
     pub.readContract({ address: FACTORY, abi: ABI, functionName: "FEE_HIGH" }),
     pub.readContract({ address: FACTORY, abi: ABI, functionName: "CREATOR_SHARE_BPS" }),
     pub.readContract({ address: FACTORY, abi: ABI, functionName: "REFERRER_SHARE_BPS" }),
     pub.readContract({ address: FACTORY, abi: ABI, functionName: "quotes", args: [ETH_QUOTE] }),
     pub.readContract({ address: FACTORY, abi: ABI, functionName: "approvedReferrers", args: [BLUE_REFERRER] }),
+    pub.multicall({ contracts: QUADRA_CRYPTO_QUOTES.map((q) => ({ address: FACTORY, abi: ABI, functionName: "quotes", args: [q.address] } as const)) }),
     // A stock is offered only when the factory itself answers that its pair is enabled (one Multicall3 read).
     pub.multicall({ contracts: COINBASE_BASE_STOCKS.map((st) => ({ address: FACTORY, abi: ABI, functionName: "quotes", args: [st.token] } as const)) }),
   ]);
   // Coinbase stocks on Base are B20 with 8 decimals (asserted on chain in coinbase-list.ts).
   const pairs: Pair[] = [
     ...(eth[0] ? [ETH_PAIR] : []),
+    ...QUADRA_CRYPTO_QUOTES.filter((_, i) => cryptos[i].status === "success" && (cryptos[i].result as readonly [boolean, number])[0])
+      .map((q) => ({ address: q.address, symbol: q.symbol, name: q.name, decimals: q.decimals, category: "crypto" as const })),
     ...COINBASE_BASE_STOCKS.filter((_, i) => stocks[i].status === "success" && (stocks[i].result as readonly [boolean, number])[0])
-      .map((st) => ({ address: st.token, symbol: st.symbol, decimals: 8 })),
+      .map((st) => ({ address: st.token, symbol: st.symbol, name: st.name, decimals: 8, category: "stock" as const })),
   ];
+  const extra = extraPairAddress?.trim();
+  if (extra && isAddress(extra) && !pairs.some((p) => p.address.toLowerCase() === extra.toLowerCase())) {
+    try {
+      const q = await pub.readContract({ address: FACTORY, abi: ABI, functionName: "quotes", args: [extra] });
+      if (q[0]) {
+        const [sym, dec] = await Promise.all([
+          pub.readContract({ address: extra, abi: ERC20_MIN_ABI, functionName: "symbol" }).catch(() => short(extra)),
+          pub.readContract({ address: extra, abi: ERC20_MIN_ABI, functionName: "decimals" }),
+        ]);
+        const idx = pairs.findIndex((p) => p.category === "stock");
+        pairs.splice(idx === -1 ? pairs.length : idx, 0, {
+          address: extra,
+          symbol: String(sym),
+          name: String(sym),
+          decimals: Number(dec),
+          category: "crypto",
+        });
+      }
+    } catch { /* ignore unreadable custom quote */ }
+  }
   if (low !== EXPECT.feeLow || high !== EXPECT.feeHigh) why.push(`fees read ${low}/${high}, expected ${EXPECT.feeLow}/${EXPECT.feeHigh}`);
   if (creator !== EXPECT.creatorShareBps) why.push(`creator share reads ${creator} bps, expected ${EXPECT.creatorShareBps}`);
   if (ref !== EXPECT.referrerShareBps) why.push(`referrer share reads ${ref} bps, expected ${EXPECT.referrerShareBps}`);
@@ -73,15 +97,16 @@ function PairMark({ p, info, size = 28 }: { p: Pair; info?: AssetInfo; size?: nu
   return <span className="inline-flex shrink-0 items-center justify-center rounded-full border border-[#2a3350] bg-[#0F121A] font-semibold text-[#94A3B8]" style={{ width: size, height: size, fontSize: Math.round(size * (t === "Ξ" ? 0.5 : 0.34)) }}>{t}</span>;
 }
 
-/** The paired-asset picker: search, ETH or a stock, each with its mark and price. */
+/** The paired-asset picker: search ETH, Base crypto tokens, or enabled stocks, each with its mark and price. */
 function PairPicker({ pairs, value, onPick, info }: { pairs: Pair[]; value: Pair; onPick: (p: Pair) => void; info?: AssetInfo }) {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
   const [cat, setCat] = useState<"all" | "crypto" | "stocks">("all");
-  const name = (p: Pair) => p.address === ETH_QUOTE ? "Ether" : COINBASE_BASE_STOCKS.find((s) => s.token === p.address)?.name ?? p.symbol;
-  const shown = pairs.filter((p) => (cat === "all" || (cat === "crypto") === (p.address === ETH_QUOTE)) &&
+  const name = (p: Pair) => p.name || p.symbol;
+  const shown = pairs.filter((p) => (cat === "all" || (cat === "crypto") === (p.category === "crypto")) &&
     (!q.trim() || `${p.symbol} ${name(p)}`.toLowerCase().includes(q.trim().toLowerCase())));
-  const stocks = pairs.filter((p) => p.address !== ETH_QUOTE).length;
+  const cryptos = pairs.filter((p) => p.category === "crypto").length;
+  const stocks = pairs.filter((p) => p.category === "stock").length;
   return (
     <div className="relative">
       <button type="button" onClick={() => setOpen((v) => !v)} className="flex w-full items-center gap-3 rounded-lg border border-[#1A1A2E] bg-[#050508] px-3 py-2 text-left hover:border-[#4FC3F7]/40">
@@ -94,9 +119,9 @@ function PairPicker({ pairs, value, onPick, info }: { pairs: Pair[]; value: Pair
       </button>
       {open && (
         <div className="absolute z-30 mt-1.5 w-full rounded-[12px] border border-[#1A1A2E] bg-[#0D0D14] p-2 shadow-2xl">
-          <input autoFocus className={`${input} mb-2`} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search ETH, NVDA, Tesla…" />
+          <input autoFocus className={`${input} mb-2`} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search ETH, VIRTUAL, USDC, VVV, NVDA…" />
           <div className="mb-2 flex gap-1.5">
-            {([["all", `All ${pairs.length}`], ["crypto", "Crypto 1"], ["stocks", `Stocks ${stocks}`]] as const).map(([k, l]) => (
+            {([["all", `All ${pairs.length}`], ["crypto", `Crypto ${cryptos}`], ["stocks", `Stocks ${stocks}`]] as const).map(([k, l]) => (
               <button key={k} type="button" onClick={() => setCat(k)} className="rounded-full border px-[10px] py-0.5 text-[12px]"
                 style={cat === k ? { color: "#050508", background: "#4FC3F7", borderColor: "#4FC3F7", fontWeight: 600 } : { color: "#94A3B8", borderColor: "#1A1A2E" }}>{l}</button>
             ))}
@@ -166,13 +191,21 @@ export default function TokenizeClient({ markets = false, assets }: { markets?: 
   useEffect(() => {
     if (!prefillPair || !check?.pairs.length) return;
     const needle = prefillPair.toLowerCase();
+    const aliasAddr = resolveQuadraCryptoQuote(prefillPair)?.address.toLowerCase();
     const match = check.pairs.find(
-      (p) => p.address.toLowerCase() === needle || p.symbol.toLowerCase() === needle || p.symbol.toLowerCase() === `${needle}c`,
+      (p) =>
+        p.address.toLowerCase() === needle ||
+        (aliasAddr !== undefined && p.address.toLowerCase() === aliasAddr) ||
+        p.symbol.toLowerCase() === needle ||
+        p.symbol.toLowerCase() === `${needle}c`,
     );
     if (match) setPairAddr(match.address);
   }, [prefillPair, check]);
 
-  useEffect(() => { preflight().then(setCheck).catch(() => setCheck({ ok: false, why: ["could not read the factory on Base"], referrerOk: false, pairs: [] })); }, []);
+  useEffect(() => {
+    const extra = typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("pair")?.trim() ?? undefined : undefined;
+    preflight(extra).then(setCheck).catch(() => setCheck({ ok: false, why: ["could not read the factory on Base"], referrerOk: false, pairs: [] }));
+  }, []);
   useEffect(() => {
     setAgentOwner(null);
     const id = d.agentId.trim();
@@ -290,7 +323,7 @@ export default function TokenizeClient({ markets = false, assets }: { markets?: 
           <div>
             <h1 className="text-[18px] font-semibold text-[#E2E8F0]">{markets ? "Launch a token" : "Tokenize an agent"}</h1>
             <p className="mt-1.5 max-w-[860px] text-[14px] leading-[1.7] text-[#94A3B8]">
-              Mint a fixed-supply token on Base 8453 and seed its locked Uniswap v4 pool in one transaction, paired with ETH or a Coinbase stock.
+              Mint a fixed-supply token on Base 8453 and seed its locked Uniswap v4 pool in one transaction, paired with ETH, an enabled Base token (USDC, VIRTUAL, VVV, AERO…), or a Coinbase stock.
               {markets ? " For yourself or for an agent." : " 80% of the pool fee can fund your agent's wallet."} You sign every step.
             </p>
           </div>

@@ -8,7 +8,7 @@ import { ActionStrip } from "@/components/wallet/ActionStrip";
 import { useAccount, useReadContracts, useBalance, useReadContract, useWriteContract, useSwitchChain, usePublicClient, useSendTransaction, useCapabilities, useSendCalls, useCallsStatus } from "wagmi";
 import { createPublicClient, http, formatUnits, parseUnits, isAddress, namehash, encodeFunctionData, parseEventLogs } from "viem";
 import { base } from "viem/chains";
-import { QUADRA_FACTORY_V3, QUADRA_V3_ABI, QUADRA_V3_EXPECTS, BLUE_REFERRER, ETH_QUOTE, ERC20_MIN_ABI, coinProblem, coinContractUri, newSalt, type CoinDraft } from "@/lib/agent-coin";
+import { QUADRA_FACTORY_V3, QUADRA_V3_ABI, QUADRA_V3_EXPECTS, BLUE_REFERRER, ETH_QUOTE, QUADRA_CRYPTO_QUOTES, resolveQuadraCryptoQuote, ERC20_MIN_ABI, coinProblem, coinContractUri, newSalt, type CoinDraft } from "@/lib/agent-coin";
 import { COINBASE_BASE_STOCKS } from "@/lib/base-stocks/coinbase-list";
 import { useName } from "@coinbase/onchainkit/identity";
 import { YIELD_NETWORKS, ERC20_ABI, AAVE_POOL_ABI, ERC4626_ABI, WITHDRAW_ALL, supplyApyPct, VENUES, VENUE_LIST, type YieldNetwork, type VenueId } from "@/lib/yield-execution";
@@ -2374,25 +2374,47 @@ interface QuadraLaunchResult {
   launchUrl?: string;
 }
 
-interface QuadraPair { address: `0x${string}`; symbol: string; decimals: number }
-const QUADRA_ETH_PAIR: QuadraPair = { address: ETH_QUOTE, symbol: "ETH", decimals: 18 };
+interface QuadraPair { address: `0x${string}`; symbol: string; decimals: number; category: "crypto" | "stock" }
+const QUADRA_ETH_PAIR: QuadraPair = { address: ETH_QUOTE, symbol: "ETH", decimals: 18, category: "crypto" };
 const quadraPub = createPublicClient({ chain: base, transport: http() });
 
-async function runQuadraPreflight(): Promise<{ ok: boolean; why: string[]; pairs: QuadraPair[] }> {
+async function runQuadraPreflight(extraPairAddress?: string): Promise<{ ok: boolean; why: string[]; pairs: QuadraPair[] }> {
   const why: string[] = [];
-  const [low, high, creator, ref, eth, stocks] = await Promise.all([
+  const [low, high, creator, ref, eth, cryptos, stocks] = await Promise.all([
     quadraPub.readContract({ address: QUADRA_FACTORY_V3, abi: QUADRA_V3_ABI, functionName: "FEE_LOW" }),
     quadraPub.readContract({ address: QUADRA_FACTORY_V3, abi: QUADRA_V3_ABI, functionName: "FEE_HIGH" }),
     quadraPub.readContract({ address: QUADRA_FACTORY_V3, abi: QUADRA_V3_ABI, functionName: "CREATOR_SHARE_BPS" }),
     quadraPub.readContract({ address: QUADRA_FACTORY_V3, abi: QUADRA_V3_ABI, functionName: "REFERRER_SHARE_BPS" }),
     quadraPub.readContract({ address: QUADRA_FACTORY_V3, abi: QUADRA_V3_ABI, functionName: "quotes", args: [ETH_QUOTE] }),
+    quadraPub.multicall({ contracts: QUADRA_CRYPTO_QUOTES.map((q) => ({ address: QUADRA_FACTORY_V3, abi: QUADRA_V3_ABI, functionName: "quotes", args: [q.address] } as const)) }),
     quadraPub.multicall({ contracts: COINBASE_BASE_STOCKS.map((st) => ({ address: QUADRA_FACTORY_V3, abi: QUADRA_V3_ABI, functionName: "quotes", args: [st.token] } as const)) }),
   ]);
   const pairs: QuadraPair[] = [
     ...(eth[0] ? [QUADRA_ETH_PAIR] : []),
+    ...QUADRA_CRYPTO_QUOTES.filter((_, i) => cryptos[i].status === "success" && (cryptos[i].result as readonly [boolean, number])[0])
+      .map((q) => ({ address: q.address, symbol: q.symbol, decimals: q.decimals, category: "crypto" as const })),
     ...COINBASE_BASE_STOCKS.filter((_, i) => stocks[i].status === "success" && (stocks[i].result as readonly [boolean, number])[0])
-      .map((st) => ({ address: st.token, symbol: st.symbol, decimals: 8 })),
+      .map((st) => ({ address: st.token, symbol: st.symbol, decimals: 8, category: "stock" as const })),
   ];
+  const extra = extraPairAddress?.trim();
+  if (extra && isAddress(extra) && !pairs.some((p) => p.address.toLowerCase() === extra.toLowerCase())) {
+    try {
+      const q = await quadraPub.readContract({ address: QUADRA_FACTORY_V3, abi: QUADRA_V3_ABI, functionName: "quotes", args: [extra] });
+      if (q[0]) {
+        const [sym, dec] = await Promise.all([
+          quadraPub.readContract({ address: extra, abi: ERC20_MIN_ABI, functionName: "symbol" }).catch(() => shortAddr(extra)),
+          quadraPub.readContract({ address: extra, abi: ERC20_MIN_ABI, functionName: "decimals" }),
+        ]);
+        const idx = pairs.findIndex((p) => p.category === "stock");
+        pairs.splice(idx === -1 ? pairs.length : idx, 0, {
+          address: extra,
+          symbol: String(sym),
+          decimals: Number(dec),
+          category: "crypto",
+        });
+      }
+    } catch { /* ignore unreadable custom quote */ }
+  }
   if (low !== QUADRA_V3_EXPECTS.feeLow || high !== QUADRA_V3_EXPECTS.feeHigh) why.push(`fees read ${low}/${high}`);
   if (creator !== QUADRA_V3_EXPECTS.creatorShareBps) why.push(`creator share ${creator} bps`);
   if (ref !== QUADRA_V3_EXPECTS.referrerShareBps) why.push(`referrer share ${ref} bps`);
@@ -2423,14 +2445,25 @@ function QuadraLaunchCard({ result, account }: { result: QuadraLaunchResult; acc
 
   useEffect(() => {
     let alive = true;
-    runQuadraPreflight()
+    const extraAddr = result.pairAddress && isAddress(result.pairAddress)
+      ? result.pairAddress
+      : result.pair && isAddress(result.pair)
+        ? result.pair
+        : undefined;
+    runQuadraPreflight(extraAddr)
       .then((c) => {
         if (!alive) return;
         setCheck(c);
-        const wanted = (result.pairAddress || result.pair || "").trim().toLowerCase();
+        const rawWanted = (result.pairAddress || result.pair || "").trim();
+        const wanted = rawWanted.toLowerCase();
         if (wanted && wanted !== "eth") {
+          const aliasHit = resolveQuadraCryptoQuote(rawWanted)?.address.toLowerCase();
           const hit = c.pairs.find(
-            (p) => p.address.toLowerCase() === wanted || p.symbol.toLowerCase() === wanted || p.symbol.toLowerCase() === `${wanted}c`,
+            (p) =>
+              p.address.toLowerCase() === wanted ||
+              (aliasHit !== undefined && p.address.toLowerCase() === aliasHit) ||
+              p.symbol.toLowerCase() === wanted ||
+              p.symbol.toLowerCase() === `${wanted}c`,
           );
           if (hit) {
             setPairAddr(hit.address);
@@ -2538,9 +2571,23 @@ function QuadraLaunchCard({ result, account }: { result: QuadraLaunchResult; acc
             <label className="grid gap-1">
               <span className="text-[11px] text-[#64748B] uppercase">Paired asset</span>
               <select className={inputCls} value={pair.address} onChange={(e) => { setPairAddr(e.target.value); setBuy("0"); setPairNotice(""); }} disabled={!check}>
-                {(check?.pairs.length ? check.pairs : [QUADRA_ETH_PAIR]).map((p) => (
-                  <option key={p.address} value={p.address}>{p.symbol}</option>
-                ))}
+                {(() => {
+                  const all = check?.pairs.length ? check.pairs : [QUADRA_ETH_PAIR];
+                  const cryptos = all.filter((p) => p.category === "crypto");
+                  const stocks = all.filter((p) => p.category === "stock");
+                  return (
+                    <>
+                      <optgroup label={`Base Crypto (${cryptos.length})`}>
+                        {cryptos.map((p) => <option key={p.address} value={p.address}>{p.symbol}</option>)}
+                      </optgroup>
+                      {stocks.length > 0 && (
+                        <optgroup label={`Base Stocks (${stocks.length})`}>
+                          {stocks.map((p) => <option key={p.address} value={p.address}>{p.symbol}</option>)}
+                        </optgroup>
+                      )}
+                    </>
+                  );
+                })()}
               </select>
             </label>
             <div className="grid gap-1">

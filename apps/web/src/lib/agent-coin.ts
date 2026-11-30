@@ -1,16 +1,19 @@
 /**
  * An agent's coin, launched on Quadra's launchpad (v3) on Base 8453 — the
- * /exchange/tokenize page. Quadra is a separate product (~/projects/quadra,
- * read-only from here); this module only BUILDS the calls its deployed factory
- * already accepts, the way the factory was designed to be used by Blue Agent
- * (contracts/README.md, "Referrals", owner 2026-10-22). The user's wallet signs.
+ * /exchange/tokenize & /markets/launch pages and Blue Chat QuadraLaunchCard.
+ * Quadra is a separate product (~/projects/quadra, read-only from here); this
+ * module only BUILDS the calls its deployed factory already accepts, the way
+ * the factory was designed to be used by Blue Agent (contracts/README.md,
+ * "Referrals", owner 2026-10-22). The user's wallet signs.
  *
- * What one launch is (all enforced by the factory, read 2026-10-28):
- *   - a B20 token with NO admin: 1,000,000,000 supply minted once, no mint,
- *     pause, seize or rename, ever;
- *   - a Uniswap v4 pool against ETH, or a Coinbase stock on Base the factory has
- *     enabled (`quotes(stock).enabled`; 11 on 2026-11-04), holding the whole supply as liquidity no
- *     function can remove; the launcher may buy first in the same tx;
+ * What one launch is (all enforced by the factory, read 2026-10-28, quotes re-read 2026-11-30):
+ *   - a fixed-supply token with NO admin: 1,000,000,000 supply minted once, no
+ *     mint, pause, seize or rename, ever;
+ *   - a Uniswap v4 pool against ETH, an enabled Base crypto ERC-20 (USDC,
+ *     VIRTUAL, VVV, AERO, CLANKER, TOSHI, BLOCKY, WETH), or an enabled Coinbase
+ *     B20 stock on Base (`quotes(asset).enabled`, read live on-chain), holding
+ *     the whole supply as liquidity no function can remove; the launcher may
+ *     buy first in the same tx;
  *   - the pool's fee (1% or 3%, chosen) split by `collect`: 80% to the
  *     launcher's recipient, 5% to an APPROVED referrer, the rest to Quadra.
  *     Blue Agent's referrer 0x884f…7a9b read `approvedReferrers == true`.
@@ -28,6 +31,64 @@ export const QUADRA_FACTORY_V3 = "0x006Da367654a487bb277fe25ff54f0fE0f741377" as
 /** Blue Agent's approved referrer on the factory (the ACP seller wallet). */
 export const BLUE_REFERRER = "0x884fbdd5cf193e7f87cba76419e526d8f4df7a9b" as const;
 export const ETH_QUOTE = "0x0000000000000000000000000000000000000000" as const;
+
+export interface QuadraCryptoQuote {
+  readonly address: `0x${string}`;
+  readonly symbol: string;
+  readonly name: string;
+  readonly decimals: number;
+  readonly aliases?: readonly string[];
+}
+
+/**
+ * Verified Base (8453) ERC-20 crypto quote candidates on QUADRA_FACTORY_V3
+ * (all 8 verified via `QuoteSet` + `quotes(address)` + ERC-20 metadata on
+ * Base mainnet 2026-11-30). Always gated live by `quotes(address).enabled`
+ * in preflight before offering — never assumed enabled.
+ */
+export const QUADRA_CRYPTO_QUOTES: readonly QuadraCryptoQuote[] = [
+  { address: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", symbol: "USDC",    name: "USD Coin",         decimals: 6 },
+  { address: "0x0b3e328455c4059EEb9e3f84b5543F74E24e7E1b", symbol: "VIRTUAL", name: "Virtual Protocol", decimals: 18, aliases: ["VIRTUALS"] },
+  { address: "0xacfE6019Ed1A7Dc6f7B508C02d1b04ec88cC21bf", symbol: "VVV",     name: "Venice Token",     decimals: 18, aliases: ["VENICE"] },
+  { address: "0x940181a94A35A4569E4529A3CDfB74e38FD98631", symbol: "AERO",    name: "Aerodrome",        decimals: 18 },
+  { address: "0x1bc0c42215582d5A085795f4baDbaC3ff36d1Bcb", symbol: "CLANKER", name: "tokenbot",         decimals: 18 },
+  { address: "0xAC1Bd2486aAf3B5C0fc3Fd868558b082a531B2B4", symbol: "TOSHI",   name: "Toshi",            decimals: 18 },
+  { address: "0xE72A0C42b584a3E7A4503a82D1337dEB52adE885", symbol: "BLOCKY",  name: "BLOCKY",           decimals: 18 },
+  { address: "0x4200000000000000000000000000000000000006", symbol: "WETH",    name: "Wrapped Ether",    decimals: 18 },
+] as const;
+
+/** Resolve a Base crypto quote candidate by symbol, alias (e.g. VIRTUALS → VIRTUAL), or 0x address. */
+export function resolveQuadraCryptoQuote(input: string): QuadraCryptoQuote | undefined {
+  const clean = input.trim().replace(/^\$/, "");
+  if (!clean) return undefined;
+  const low = clean.toLowerCase();
+  const up = clean.toUpperCase();
+  return QUADRA_CRYPTO_QUOTES.find(
+    (q) => q.address.toLowerCase() === low || q.symbol === up || (q.aliases?.includes(up) ?? false),
+  );
+}
+
+/**
+ * Split pair-suffixed symbols like "$ABV/VIRTUALS" into { symbol: "ABV", pair: "VIRTUALS" }
+ * when the caller put the pair inside the ticker field. Preserves explicit `rawPair` if given.
+ */
+export function parseLaunchSymbolAndPair(rawSymbol: string, rawPair: string): { symbol: string; pair: string } {
+  const symClean = rawSymbol.trim().replace(/^\$/, "");
+  const pairClean = rawPair.trim();
+  const slash = symClean.indexOf("/");
+  if (slash > 0 && slash < symClean.length - 1) {
+    const left = symClean.slice(0, slash).trim().replace(/^\$/, "");
+    const right = symClean.slice(slash + 1).trim().replace(/^\$/, "");
+    return {
+      symbol: left.toUpperCase().slice(0, 11),
+      pair: pairClean || right,
+    };
+  }
+  return {
+    symbol: symClean.toUpperCase().slice(0, 11),
+    pair: pairClean,
+  };
+}
 
 /** Mirrors ~/projects/quadra/src/config/launchpad.ts LAUNCHPAD_V3_ABI (the subset used here). */
 export const QUADRA_V3_ABI = parseAbi([

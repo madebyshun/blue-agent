@@ -38,6 +38,7 @@ import { NATIVE_SENTINEL } from "@/lib/wallet/token-trust";
 import { SILENT_MAX_USD } from "@/lib/chat/confirm";
 import { explainText, txExplain } from "@/lib/tx-explain";
 import { baseStockByTickerOrSymbol, dollarAmount, userDollarAmount } from "@/lib/chat/trade-intent";
+import { parseLaunchSymbolAndPair, resolveQuadraCryptoQuote } from "@/lib/agent-coin";
 import { githubContextFor } from "@/lib/chat/github-context";
 import { forcedToolFor, stockChainFromText, wantsMyAlerts } from "@/lib/chat/intents";
 import { NO_LIVE_SOURCE, WEEKEND_GAP_TEXT, looksLikeMarketData, marketCallsFor, marketHoursText } from "@/lib/chat/market-intents";
@@ -953,13 +954,13 @@ Testnets are reachable by full id: base-sepolia, ethereum-sepolia, robinhood-tes
   },
   {
     name: "prepare_quadra_launch",
-    description: "Open the non-custodial QUADRA V3 LAUNCH card on Base (8453) directly in chat — prepares a fixed-supply (1B) token launch on a locked Uniswap v4 pool paired with ETH or an enabled Coinbase B20 stock token, runs factory preflight, and lets the user sign and deploy directly in chat with their own wallet. Use when the user asks to launch, create, or deploy a token on Base via Quadra (e.g. 'launch a token called BlueBot ($BLUEBOT)', 'tạo token mới trên Base'). NEVER invent parameters the user did not state; pass only what they provided. Never use for Robinhood Chain (no launchpad there yet).",
+    description: "Open the non-custodial QUADRA V3 LAUNCH card on Base (8453) directly in chat — prepares a fixed-supply (1B) token launch on a locked Uniswap v4 pool paired with ETH, an enabled Base crypto token (USDC, VIRTUAL, VVV, AERO, CLANKER, TOSHI, BLOCKY, WETH, or another factory-enabled 0x address), or an enabled Coinbase B20 stock token, runs factory preflight, and lets the user sign and deploy directly in chat with their own wallet. Use when the user asks to launch, create, or deploy a token on Base via Quadra (e.g. 'launch a token called BlueBot ($BLUEBOT)', 'tạo token mới trên Base'). NEVER invent parameters or substitute another token's 0x address — pass the user's ticker name (e.g. 'VIRTUAL', 'USDC', 'VVV', 'NVDAc') unless they explicitly supplied a 0x address. If the user writes '$ABV/VIRTUALS', pass symbol='ABV' and pair='VIRTUAL'. Never use for Robinhood Chain (no launchpad there yet).",
     input_schema: {
       type: "object",
       properties: {
         name:        { type: "string", description: "Optional token name (max 32 chars)." },
-        symbol:      { type: "string", description: "Optional token ticker/symbol (max 11 chars)." },
-        pair:        { type: "string", description: "Optional paired asset: 'ETH' (default), a Coinbase Base stock ticker (e.g. 'NVDAc', 'NVDA'), or a 0x… contract address." },
+        symbol:      { type: "string", description: "Optional token ticker/symbol without the paired asset (max 11 chars, e.g. 'ABV')." },
+        pair:        { type: "string", description: "Optional paired asset on Base (8453): 'ETH' (default), a Base crypto ticker ('USDC', 'VIRTUAL', 'VVV', 'AERO', 'CLANKER', 'TOSHI', 'BLOCKY', 'WETH'), a Coinbase Base stock ticker ('NVDAc', 'NVDA'), or a user-supplied 0x… contract address." },
         description: { type: "string", description: "Optional short description (max 280 chars)." },
       },
     },
@@ -2116,22 +2117,31 @@ async function callHubTool(
 
   if (toolName === "prepare_quadra_launch") {
     const name = typeof args.name === "string" ? args.name.trim().slice(0, 32) : "";
-    const symbol = typeof args.symbol === "string" ? args.symbol.trim().replace(/^\$/, "").toUpperCase().slice(0, 11) : "";
+    const parsedSymPair = parseLaunchSymbolAndPair(
+      typeof args.symbol === "string" ? args.symbol : "",
+      typeof args.pair === "string" ? args.pair : "",
+    );
+    const symbol = parsedSymPair.symbol;
     const description = typeof args.description === "string" ? args.description.trim().slice(0, 280) : "";
-    const rawPair = typeof args.pair === "string" ? args.pair.trim() : "";
+    const rawPair = parsedSymPair.pair;
     let pair = "ETH";
     let pairAddress = "";
     if (rawPair && rawPair.toUpperCase() !== "ETH") {
-      if (/^0x[a-fA-F0-9]{40}$/.test(rawPair)) {
-        pair = rawPair;
-        pairAddress = rawPair;
+      const cryptoQuote = resolveQuadraCryptoQuote(rawPair);
+      if (cryptoQuote) {
+        pair = cryptoQuote.symbol;
+        pairAddress = cryptoQuote.address;
+      } else if (/^0x[a-fA-F0-9]{40}$/.test(rawPair)) {
+        const stockByAddr = baseStockByTickerOrSymbol(rawPair);
+        pair = stockByAddr ? stockByAddr.symbol : rawPair;
+        pairAddress = stockByAddr ? stockByAddr.token : rawPair;
       } else {
         const stock = baseStockByTickerOrSymbol(rawPair.replace(/^\$/, ""));
         if (stock) {
           pair = stock.symbol;
           pairAddress = stock.token;
         } else {
-          pair = rawPair.toUpperCase();
+          pair = rawPair.replace(/^\$/, "").toUpperCase();
         }
       }
     }

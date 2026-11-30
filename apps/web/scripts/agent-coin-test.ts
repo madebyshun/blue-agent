@@ -22,3 +22,14 @@ for (const banned of [/yield/i, /\bAPY\b/i, /\bAPR\b/i, /dividend/i, /passive in
 assert.match(w, /may be zero/);
 assert.equal(M.MAX_AGENT_BPS, 9_000);
 console.log("agent-coin-test: revenue share ok");
+
+// Base crypto quote resolution & SYMBOL/PAIR splitting.
+assert.equal(M.resolveQuadraCryptoQuote("VIRTUAL")?.symbol, "VIRTUAL");
+assert.equal(M.resolveQuadraCryptoQuote("VIRTUALS")?.address, "0x0b3e328455c4059EEb9e3f84b5543F74E24e7E1b");
+assert.equal(M.resolveQuadraCryptoQuote("$vvv")?.symbol, "VVV");
+assert.equal(M.resolveQuadraCryptoQuote("0x833589fcd6edb6e08f4c7c32d4f71b54bda02913")?.symbol, "USDC");
+assert.equal(M.resolveQuadraCryptoQuote("UNKNOWN"), undefined);
+assert.deepEqual(M.parseLaunchSymbolAndPair("$ABV/VIRTUALS", ""), { symbol: "ABV", pair: "VIRTUALS" });
+assert.deepEqual(M.parseLaunchSymbolAndPair("ABV/USDC", "ETH"), { symbol: "ABV", pair: "ETH" });
+assert.deepEqual(M.parseLaunchSymbolAndPair("$MYAG", "VVV"), { symbol: "MYAG", pair: "VVV" });
+console.log("agent-coin-test: crypto quotes ok");

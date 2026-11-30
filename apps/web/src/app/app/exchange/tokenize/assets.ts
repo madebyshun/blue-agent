@@ -9,7 +9,7 @@ import { unstable_cache } from "next/cache";
 import { createPublicClient, http } from "viem";
 import { base } from "viem/chains";
 import { COINBASE_BASE_STOCKS } from "@/lib/base-stocks/coinbase-list";
-import { ETH_QUOTE, QUADRA_FACTORY_V3, QUADRA_V3_ABI } from "@/lib/agent-coin";
+import { ETH_QUOTE, QUADRA_CRYPTO_QUOTES, QUADRA_FACTORY_V3, QUADRA_V3_ABI } from "@/lib/agent-coin";
 import { gtJson } from "@/lib/launchpads/gt";
 import type { AssetInfo } from "./TokenizeClient";
 
@@ -21,27 +21,44 @@ const logoOf = (u: unknown) => (typeof u === "string" && /^https:\/\//.test(u) &
 
 async function readEnabledAssets(): Promise<AssetInfo> {
   const pub = createPublicClient({ chain: base, transport: http() });
-  const res = await pub.multicall({
-    contracts: COINBASE_BASE_STOCKS.map((s) => ({ address: QUADRA_FACTORY_V3, abi: QUADRA_V3_ABI, functionName: "quotes", args: [s.token] } as const)),
-  });
-  const enabled = COINBASE_BASE_STOCKS.filter((_, i) => res[i]?.status === "success" && (res[i].result as readonly [boolean, number])[0])
+  const [cryptoRes, stockRes] = await Promise.all([
+    pub.multicall({
+      contracts: QUADRA_CRYPTO_QUOTES.map((q) => ({ address: QUADRA_FACTORY_V3, abi: QUADRA_V3_ABI, functionName: "quotes", args: [q.address] } as const)),
+    }),
+    pub.multicall({
+      contracts: COINBASE_BASE_STOCKS.map((s) => ({ address: QUADRA_FACTORY_V3, abi: QUADRA_V3_ABI, functionName: "quotes", args: [s.token] } as const)),
+    }),
+  ]);
+  const enabledCrypto = QUADRA_CRYPTO_QUOTES
+    .filter((_, i) => cryptoRes[i]?.status === "success" && (cryptoRes[i].result as readonly [boolean, number])[0])
+    .map((q) => q.address.toLowerCase());
+  const enabledStocks = COINBASE_BASE_STOCKS
+    .filter((_, i) => stockRes[i]?.status === "success" && (stockRes[i].result as readonly [boolean, number])[0])
     .map((s) => s.token.toLowerCase());
-  const addrs = [WETH, ...enabled].slice(0, 30);
-  const { body } = await gtJson<{ data?: GtTok[] }>(`/networks/base/tokens/multi/${addrs.join(",")}`, 2);
-  if (!body) throw new Error("unread"); // never cache a miss
+  const addrs = Array.from(new Set([WETH, ...enabledCrypto, ...enabledStocks]));
   const out: AssetInfo = {};
-  for (const t of body.data ?? []) {
-    const a = t.attributes ?? {};
-    const addr = String(a.address ?? "").toLowerCase();
-    const p = Number(a.price_usd);
-    // The picker keys ETH by the zero address (the factory's native quote).
-    const own = COINBASE_BASE_STOCKS.find((x) => x.token.toLowerCase() === addr)?.image ?? null;
-    out[addr === WETH ? ETH_QUOTE : addr] = { logo: own ?? logoOf(a.image_url), priceUsd: Number.isFinite(p) && p > 0 ? p : null };
+  let anyBody = false;
+  for (let i = 0; i < addrs.length; i += 30) {
+    const chunk = addrs.slice(i, i + 30);
+    const { body } = await gtJson<{ data?: GtTok[] }>(`/networks/base/tokens/multi/${chunk.join(",")}`, 2);
+    if (!body) continue;
+    anyBody = true;
+    for (const t of body.data ?? []) {
+      const a = t.attributes ?? {};
+      const addr = String(a.address ?? "").toLowerCase();
+      const p = Number(a.price_usd);
+      const own = COINBASE_BASE_STOCKS.find((x) => x.token.toLowerCase() === addr)?.image ?? null;
+      const entry = { logo: own ?? logoOf(a.image_url), priceUsd: Number.isFinite(p) && p > 0 ? p : null };
+      out[addr] = entry;
+      // The picker also keys native ETH by the zero address (the factory's native quote).
+      if (addr === WETH) out[ETH_QUOTE] = entry;
+    }
   }
+  if (!anyBody) throw new Error("unread"); // never cache a miss
   return out;
 }
 
-const cached = unstable_cache(readEnabledAssets, ["launch:assets:v2"], { revalidate: 300 });
+const cached = unstable_cache(readEnabledAssets, ["launch:assets:v3"], { revalidate: 300 });
 
 export async function launchAssets(): Promise<AssetInfo> {
   try {
