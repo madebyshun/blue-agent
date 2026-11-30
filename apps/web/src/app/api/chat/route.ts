@@ -2124,10 +2124,6 @@ async function callHubTool(
     );
     const symbol = parsedSymPair.symbol;
     const description = typeof args.description === "string" ? args.description.trim().slice(0, 280) : "";
-    const fee: 10_000 | 30_000 = args.fee === 30_000 ? 30_000 : 10_000;
-    const firstBuy = typeof args.firstBuy === "string" && /^\d+(?:\.\d+)?$/.test(args.firstBuy.trim())
-      ? args.firstBuy.trim()
-      : "";
     const rawPair = parsedSymPair.pair;
     let pair = "ETH";
     let pairAddress = "";
@@ -2150,38 +2146,17 @@ async function callHubTool(
         }
       }
     }
-
-    // Bankr-style pure natural-language collection: if name or symbol is missing,
-    // ask in one crisp sentence and render NO form card.
-    if (!name && !symbol) {
-      const ask = "What name and ticker do you want for the token? Let me know if you also want a description or a specific pairing like ETH, VVV, VIRTUAL, USDC, or a Base stock.";
-      return { text: ask, staticReply: ask };
-    }
-    if (!symbol) {
-      const ask = `Got the name **${name}** — what ticker symbol do you want (e.g. $${name.replace(/[^A-Za-z0-9]/g, "").toUpperCase().slice(0, 5) || "TOKEN"})? Pairing defaults to **${pair}** unless you want another Base crypto or stock.`;
-      return { text: ask, staticReply: ask };
-    }
-    if (!name) {
-      const ask = `Got the ticker **$${symbol}** — what full token name do you want? Pairing defaults to **${pair}** unless you want another Base crypto or stock.`;
-      return { text: ask, staticReply: ask };
-    }
-
     const params = new URLSearchParams();
-    params.set("name", name);
-    params.set("symbol", symbol);
+    if (name) params.set("name", name);
+    if (symbol) params.set("symbol", symbol);
     if (pair && pair !== "ETH") params.set("pair", pairAddress || pair);
     if (description) params.set("description", description);
     const qs = params.toString();
     const launchUrl = `/markets/launch${qs ? `?${qs}` : ""}`;
-    const feePct = fee === 30_000 ? "3%" : "1%";
-    const buyNote = firstBuy && Number(firstBuy) > 0 ? `, first buy ${firstBuy} ${pair}` : "";
-    const proposal = proposalLine(
-      `Launch **${name} ($${symbol})** paired with **${pair}** on Base (${feePct} fee, 1B fixed supply, locked Uniswap v4 LP${buyNote})`,
-      null,
-    );
+    const label = symbol ? `${name ? `${name} ($${symbol})` : `$${symbol}`}` : (name || "your token");
     return {
-      text: `Quadra v3 launch prepared for ${name} ($${symbol}) paired with ${pair} on Base (8453). Non-custodial: the user replies yes to sign directly in their own wallet. The proposal is written already; add nothing.`,
-      staticReply: proposal,
+      text: `Quadra v3 Launch card rendered for ${label} paired with ${pair} on Base (8453). Non-custodial: the user reviews and signs the launch directly inside the card above in their own wallet. Reply with one short line pointing them to the card above; never claim a token was deployed.`,
+      staticReply: `Prepared Quadra v3 launch for **${label}** paired with **${pair}** on Base (8453) — review the parameters and sign directly in the card above.`,
       result: {
         kind: "quadra_launch",
         name,
@@ -2189,8 +2164,6 @@ async function callHubTool(
         pair,
         pairAddress,
         description,
-        fee,
-        firstBuy,
         launchUrl,
       },
     };
