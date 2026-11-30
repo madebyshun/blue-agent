@@ -2440,6 +2440,7 @@ function QuadraLaunchCard({ result, account }: { result: QuadraLaunchResult; acc
   const [buy, setBuy] = useState("0");
   const [pairAddr, setPairAddr] = useState<string>(ETH_QUOTE);
   const [pairNotice, setPairNotice] = useState<string>("");
+  const [copiedCa, setCopiedCa] = useState(false);
   const [check, setCheck] = useState<{ ok: boolean; why: string[]; pairs: QuadraPair[] } | null>(null);
   const [step, setStep] = useState<{ s: "idle" | "busy" | "done" | "error"; msg?: string; hash?: string; token?: string }>({ s: "idle" });
 
@@ -2528,18 +2529,43 @@ function QuadraLaunchCard({ result, account }: { result: QuadraLaunchResult; acc
   const sym = draft.symbol.trim().toUpperCase() || "TOKEN";
   const balText = bal.balance != null ? `${bal.balance.toLocaleString("en-US", { maximumFractionDigits: isEth ? 5 : 4 })} ${pair.symbol}` : null;
 
+  const liveLaunchUrl = (() => {
+    const qp = new URLSearchParams();
+    if (draft.name.trim()) qp.set("name", draft.name.trim());
+    if (draft.symbol.trim()) qp.set("symbol", draft.symbol.trim().toUpperCase());
+    if (pair.address !== ETH_QUOTE) qp.set("pair", pair.address);
+    if (draft.description.trim()) qp.set("description", draft.description.trim());
+    const qs = qp.toString();
+    return `/markets/launch${qs ? `?${qs}` : ""}`;
+  })();
+
+  const quickPairs = (check?.pairs ?? []).filter((p) =>
+    ["ETH", "VVV", "VIRTUAL", "USDC", "NVDAC"].includes(p.symbol.toUpperCase()),
+  );
+
+  function copyTokenAddress(addr: string) {
+    if (typeof navigator === "undefined" || !navigator.clipboard) return;
+    navigator.clipboard.writeText(addr).then(() => {
+      setCopiedCa(true);
+      setTimeout(() => setCopiedCa(false), 1800);
+    }).catch(() => {});
+  }
+
   return (
     <div className="mt-2 rounded-xl border border-[#1A1A2E] bg-[#0a0a0f] p-3.5 font-mono">
       <div className="flex items-center justify-between gap-2 mb-3">
         <span className="text-[12px] tracking-[0.14em] text-[#64748B] font-semibold">QUADRA V3 LAUNCHPAD · BASE 8453</span>
-        <span className="text-[11px] px-2 py-0.5 rounded-full border border-[#4FC3F7]/30 text-[#4FC3F7]">NON-CUSTODIAL</span>
+        <span className="text-[11px] px-2 py-0.5 rounded-full border border-[#4FC3F7]/30 text-[#4FC3F7]">{step.s === "done" ? "LIVE ON BASE" : `${sym} / ${pair.symbol} · ${fee === 30_000 ? "3%" : "1%"}`}</span>
       </div>
 
       {step.s === "done" ? (
         <div className="space-y-2.5">
           <p className="text-[14px] font-semibold text-[#34D399]">{step.msg}</p>
           {step.token && (
-            <p className="text-[12px] text-[#94A3B8] break-all">Token: {step.token}</p>
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-[#1A1A2E] bg-[#050508] px-2.5 py-1.5">
+              <span className="text-[12px] text-[#94A3B8] break-all">{step.token}</span>
+              <button type="button" onClick={() => copyTokenAddress(step.token!)} className="shrink-0 rounded-md border border-[#4FC3F7]/30 px-2 py-0.5 text-[11px] text-[#4FC3F7] hover:bg-[#4FC3F7]/10">{copiedCa ? "Copied" : "Copy CA"}</button>
+            </div>
           )}
           <div className="flex flex-wrap gap-3 text-[12px]">
             {step.token && (
@@ -2547,6 +2573,8 @@ function QuadraLaunchCard({ result, account }: { result: QuadraLaunchResult; acc
                 <a href={`https://basescan.org/token/${step.token}`} target="_blank" rel="noreferrer" className="text-[#4FC3F7] hover:underline">Basescan</a>
                 <a href={`/markets/base/${step.token}`} className="text-[#4FC3F7] hover:underline">Markets page</a>
                 <a href={`https://dexscreener.com/base/${step.token}`} target="_blank" rel="noreferrer" className="text-[#4FC3F7] hover:underline">DexScreener</a>
+                <a href={`https://x.com/intent/tweet?text=${encodeURIComponent(`Just launched ${draft.name.trim() || sym} (${sym}) paired with ${pair.symbol} on Base via @blueagent_ × Quadra v3\n\nhttps://app.blueagent.dev/markets/base/${step.token}`)}`} target="_blank" rel="noreferrer" className="text-[#4FC3F7] hover:underline">Share on X</a>
+                <a href="/markets/launch" className="text-[#94A3B8] hover:text-[#E2E8F0] hover:underline">Route fees</a>
               </>
             )}
             {step.hash && (
@@ -2589,6 +2617,16 @@ function QuadraLaunchCard({ result, account }: { result: QuadraLaunchResult; acc
                   );
                 })()}
               </select>
+              {quickPairs.length > 1 && (
+                <div className="flex flex-wrap gap-1 pt-0.5">
+                  {quickPairs.map((qp) => {
+                    const active = qp.address === pair.address;
+                    return (
+                      <button key={qp.address} type="button" onClick={() => { setPairAddr(qp.address); setBuy("0"); setPairNotice(""); }} className="rounded-md border px-1.5 py-0.5 text-[10px] transition-colors" style={active ? { color: "#050508", background: "#4FC3F7", borderColor: "#4FC3F7", fontWeight: 600 } : { color: "#94A3B8", borderColor: "#1A1A2E" }}>{qp.symbol}</button>
+                    );
+                  })}
+                </div>
+              )}
             </label>
             <div className="grid gap-1">
               <span className="text-[11px] text-[#64748B] uppercase">Pool fee</span>
@@ -2665,7 +2703,7 @@ function QuadraLaunchCard({ result, account }: { result: QuadraLaunchResult; acc
 
           <div className="flex items-center justify-between text-[11px] text-[#64748B] pt-1">
             <span>You sign directly on Base 8453 · locked Uniswap v4 LP</span>
-            <a href={result.launchUrl || "/markets/launch"} className="text-[#4FC3F7] hover:underline">Full launchpad</a>
+            <a href={liveLaunchUrl} className="text-[#4FC3F7] hover:underline">Full launchpad (logo &amp; agent ID) ↗</a>
           </div>
         </div>
       )}
