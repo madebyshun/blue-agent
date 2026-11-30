@@ -115,6 +115,7 @@ export const CONFIRMABLE_TOOLS = new Set([
   "prepare_swap",
   "prepare_send",
   "prepare_yield",
+  "prepare_quadra_launch",
   "robinhood_swap",
   "robinhood_send",
   "robinhood_bridge",

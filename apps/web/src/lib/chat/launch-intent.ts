@@ -19,6 +19,8 @@ export interface ParsedQuadraLaunchArgs {
   symbol?: string;
   pair?: string;
   description?: string;
+  fee?: 10_000 | 30_000;
+  firstBuy?: string;
 }
 
 const NAME_LINE_RE =
@@ -39,7 +41,9 @@ function cleanField(v: string | undefined): string {
  * Handles:
  *   - Multi-line fields with OR without colons ("Token name BLUE ON VVV\nTicker symbol $BOV\nPair token VVV")
  *   - Natural single-line prompts ("launch a token called BlueBot ($BLUEBOT) paired with VVV on Base")
+ *   - Conversational follow-ups ("BLUE ON VVV ($BOV) paired with VVV", "BLUE ON VVV, $BOV, pair VVV")
  *   - Bare slash follow-ups ("$ABV/VIRTUALS")
+ *   - Optional fee ("3% fee") and first buy ("first buy 10 VVV")
  */
 export function parseQuadraLaunchArgs(raw: string): ParsedQuadraLaunchArgs {
   const text = (raw ?? "").trim();
@@ -72,9 +76,15 @@ export function parseQuadraLaunchArgs(raw: string): ParsedQuadraLaunchArgs {
     if (parenSym) {
       rawSymbol = parenSym[1];
     } else {
-      const dollarSym = text.match(/(?:^|\s)\$([A-Za-z0-9]{2,11}(?:\/\$?[A-Za-z0-9]{2,11})?)(?=\s|$|[.,)])/);
+      const dollarSym = text.match(/(?:^|\s|,)\$([A-Za-z0-9]{2,11}(?:\/\$?[A-Za-z0-9]{2,11})?)(?=\s|$|[.,)])/);
       if (dollarSym) rawSymbol = dollarSym[1];
     }
+  }
+
+  // Short conversational reply like "BLUE ON VVV ($BOV) paired with VVV" or "BLUE ON VVV, $BOV, pair VVV"
+  if (!name && rawSymbol && !LAUNCH_EXPLICIT_RE.test(text)) {
+    const beforeSym = text.match(/^([A-Za-z0-9][A-Za-z0-9 _-]{1,31}?)(?:\s*\(\s*\$|\s*,\s*\$|\s+\$)/);
+    if (beforeSym) name = cleanField(beforeSym[1]);
   }
 
   if (!rawPair) {
@@ -86,6 +96,16 @@ export function parseQuadraLaunchArgs(raw: string): ParsedQuadraLaunchArgs {
     }
   }
 
+  // Optional pool fee ("3% fee" / "fee 3%")
+  const fee: 10_000 | 30_000 | undefined =
+    /\b3%\s*(?:fee|pool)?\b|\bfee\s*[:=]?\s*3%\b/i.test(text) ? 30_000
+      : /\b1%\s*(?:fee|pool)?\b|\bfee\s*[:=]?\s*1%\b/i.test(text) ? 10_000
+        : undefined;
+
+  // Optional first buy ("first buy 10 VVV" / "dev buy 0.05 ETH")
+  const firstBuyMatch = text.match(/\b(?:first\s+buy|dev\s+buy|initial\s+buy)\s*(?:of\s+)?(\d+(?:\.\d+)?)\b/i);
+  const firstBuy = firstBuyMatch ? firstBuyMatch[1] : undefined;
+
   // Strip trailing "on base" / "trên base" noise from freeform pair or name captures
   rawPair = rawPair.replace(/\s+(?:on|trên)\s+base\b.*$/i, "").trim();
   name = name.replace(/\s+(?:on|trên)\s+base\b.*$/i, "").trim();
@@ -96,6 +116,8 @@ export function parseQuadraLaunchArgs(raw: string): ParsedQuadraLaunchArgs {
   if (symbol) out.symbol = symbol;
   if (pair) out.pair = pair;
   if (description) out.description = description;
+  if (fee) out.fee = fee;
+  if (firstBuy) out.firstBuy = firstBuy;
   return out;
 }
 
@@ -113,7 +135,7 @@ export function hasStructuredLaunchFields(raw: string): boolean {
 
 /**
  * Canonical detector for whether the current turn asks to open/update the
- * Quadra v3 non-custodial launch card on Base (8453).
+ * Quadra v3 non-custodial launch flow on Base (8453).
  */
 export function isQuadraLaunchIntent(
   messages: readonly { role: string; content: unknown }[],
@@ -136,7 +158,11 @@ export function isQuadraLaunchIntent(
 
   const recentLaunchContext = messages.slice(-5, -1).some((m) => {
     const c = typeof m.content === "string" ? m.content : "";
-    return /quadra\s*v3\s*launch/i.test(c) || LAUNCH_EXPLICIT_RE.test(c) || hasStructuredLaunchFields(c);
+    return (
+      /quadra\s*v3\s*launch|what name and ticker do you want for the token|got the name .* what ticker|got the ticker .* what full token name/i.test(c) ||
+      LAUNCH_EXPLICIT_RE.test(c) ||
+      hasStructuredLaunchFields(c)
+    );
   });
   if (!recentLaunchContext) return false;
 
@@ -145,6 +171,7 @@ export function isQuadraLaunchIntent(
     SYMBOL_LINE_RE.test(raw) ||
     PAIR_LINE_RE.test(raw) ||
     /\b(pair\s+(with|it\s+with|sang|với)|paired\s+with|change\s+pair\s+to|đổi\s+pair)\b/i.test(t) ||
-    /^\s*\$?[A-Za-z0-9]{2,11}\s*\/\s*\$?[A-Za-z0-9]{2,11}\s*$/.test(raw)
+    /^\s*\$?[A-Za-z0-9]{2,11}\s*\/\s*\$?[A-Za-z0-9]{2,11}\s*$/.test(raw) ||
+    /(?:^|\s|\()\$[A-Za-z0-9]{2,11}\b/.test(raw)
   );
 }

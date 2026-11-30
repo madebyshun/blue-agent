@@ -5,6 +5,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { ApprovalsPanel, type AuditView } from "@/components/wallet/ApprovalsPanel";
 import { ActionStrip } from "@/components/wallet/ActionStrip";
+import { useAutoBlocker, useAutoConfirm, useAutoReport } from "@/components/wallet/action-context";
 import { useAccount, useReadContracts, useBalance, useReadContract, useWriteContract, useSwitchChain, usePublicClient, useSendTransaction, useCapabilities, useSendCalls, useCallsStatus } from "wagmi";
 import { createPublicClient, http, formatUnits, parseUnits, isAddress, namehash, encodeFunctionData, parseEventLogs } from "viem";
 import { base } from "viem/chains";
@@ -2371,6 +2372,8 @@ interface QuadraLaunchResult {
   pair?: string;
   pairAddress?: string;
   description?: string;
+  fee?: 10_000 | 30_000;
+  firstBuy?: string;
   launchUrl?: string;
 }
 
@@ -2436,15 +2439,17 @@ function QuadraLaunchCard({ result, account }: { result: QuadraLaunchResult; acc
     image: "",
     agentId: "",
   });
-  const [fee, setFee] = useState<10_000 | 30_000>(10_000);
-  const [buy, setBuy] = useState("0");
+  const [fee, setFee] = useState<10_000 | 30_000>(result.fee === 30_000 ? 30_000 : 10_000);
+  const [buy, setBuy] = useState(result.firstBuy && /^\d+(?:\.\d+)?$/.test(result.firstBuy) ? result.firstBuy : "0");
   const [pairAddr, setPairAddr] = useState<string>(ETH_QUOTE);
+  const [pairResolved, setPairResolved] = useState(false);
   const [pairNotice, setPairNotice] = useState<string>("");
   const [check, setCheck] = useState<{ ok: boolean; why: string[]; pairs: QuadraPair[] } | null>(null);
-  const [step, setStep] = useState<{ s: "idle" | "busy" | "done" | "error"; msg?: string; hash?: string; token?: string }>({ s: "idle" });
+  const [step, setStep] = useState<{ s: "idle" | "signing" | "approving" | "sent" | "done" | "error"; msg?: string; hash?: string; token?: string }>({ s: "idle" });
 
   useEffect(() => {
     let alive = true;
+    setPairResolved(false);
     const extraAddr = result.pairAddress && isAddress(result.pairAddress)
       ? result.pairAddress
       : result.pair && isAddress(result.pair)
@@ -2472,9 +2477,13 @@ function QuadraLaunchCard({ result, account }: { result: QuadraLaunchResult; acc
             setPairNotice(`${(result.pair || wanted).toUpperCase()} is not enabled on the Quadra factory right now — defaulted to ETH.`);
           }
         }
+        setPairResolved(true);
       })
       .catch(() => {
-        if (alive) setCheck({ ok: false, why: ["could not read Quadra factory on Base"], pairs: [] });
+        if (alive) {
+          setCheck({ ok: false, why: ["could not read Quadra factory on Base"], pairs: [] });
+          setPairResolved(true);
+        }
       });
     return () => { alive = false; };
   }, [result.pair, result.pairAddress]);
@@ -2489,15 +2498,15 @@ function QuadraLaunchCard({ result, account }: { result: QuadraLaunchResult; acc
   const bal = useSpendableBalance({ holder: wallet ?? "", native: isEth, token: isEth ? undefined : pair.address, chainId: base.id });
   const gate = resolveSpend({ loading: bal.loading, received: bal.received, failed: bal.failed, over: bal.raw != null && buyWei > bal.raw });
 
-  async function onLaunch() {
+  const onLaunch = useCallback(async () => {
     if (!wallet) return;
-    setStep({ s: "busy", msg: "Confirm in your wallet..." });
+    setStep({ s: "signing", msg: "Confirm in your wallet..." });
     try {
       if (chainId !== base.id) await switchChainAsync({ chainId: base.id });
       if (!isEth && buyWei > 0n) {
         const allowance = await quadraPub.readContract({ address: pair.address, abi: ERC20_MIN_ABI, functionName: "allowance", args: [wallet, QUADRA_FACTORY_V3] });
         if (allowance < buyWei) {
-          setStep({ s: "busy", msg: `1 of 2 · approve ${buy} ${pair.symbol} in your wallet...` });
+          setStep({ s: "approving", msg: `1 of 2 · approve ${buy} ${pair.symbol} in your wallet...` });
           const ah = await sendTransactionAsync({
             to: pair.address,
             data: encodeFunctionData({ abi: ERC20_MIN_ABI, functionName: "approve", args: [QUADRA_FACTORY_V3, buyWei] }),
@@ -2505,7 +2514,7 @@ function QuadraLaunchCard({ result, account }: { result: QuadraLaunchResult; acc
           });
           const arc = await quadraPub.waitForTransactionReceipt({ hash: ah });
           if (arc.status !== "success") throw new Error(`approve reverted (${ah})`);
-          setStep({ s: "busy", msg: "2 of 2 · sign launch in your wallet..." });
+          setStep({ s: "signing", msg: "2 of 2 · sign launch in your wallet..." });
         }
       }
       const data = encodeFunctionData({
@@ -2514,7 +2523,7 @@ function QuadraLaunchCard({ result, account }: { result: QuadraLaunchResult; acc
         args: [draft.name.trim(), draft.symbol.trim(), coinContractUri(draft), newSalt(), pair.address, buyWei, fee, BLUE_REFERRER],
       });
       const hash = await sendTransactionAsync({ to: QUADRA_FACTORY_V3, data, value: isEth ? buyWei : 0n, chainId: base.id });
-      setStep({ s: "busy", msg: "Waiting for Base confirmation...", hash });
+      setStep({ s: "sent", msg: "Waiting for Base confirmation...", hash });
       const rc = await quadraPub.waitForTransactionReceipt({ hash });
       if (rc.status !== "success") throw new Error(`launch reverted (${hash})`);
       const ev = parseEventLogs({ abi: QUADRA_V3_ABI, logs: rc.logs, eventName: "Launched" })[0];
@@ -2522,7 +2531,48 @@ function QuadraLaunchCard({ result, account }: { result: QuadraLaunchResult; acc
     } catch (e) {
       setStep({ s: "error", msg: ((e as Error).message || "Launch failed").split("\n")[0].slice(0, 180) });
     }
-  }
+  }, [wallet, chainId, switchChainAsync, isEth, buyWei, pair.address, pair.symbol, buy, sendTransactionAsync, draft, fee]);
+
+  const symUpper = draft.symbol.trim().toUpperCase() || "TOKEN";
+  const launchBlocker = !connected
+    ? "Connect your wallet first to launch on Base."
+    : check && !check.ok
+      ? `Quadra factory preflight failed (${check.why.join("; ")}).`
+      : pairResolved && pairNotice
+        ? pairNotice
+        : problem
+          ? problem
+          : buyBad
+            ? `Invalid ${pair.symbol} first-buy amount.`
+            : buyWei > 0n && gate === "insufficient"
+              ? `Exceeds your ${pair.symbol} balance on Base.`
+              : buyWei > 0n && bal.failed
+                ? `Couldn't read your ${pair.symbol} balance on Base.`
+                : null;
+  useAutoBlocker(launchBlocker);
+
+  const readyToAutoLaunch =
+    connected &&
+    pairResolved &&
+    Boolean(check?.ok) &&
+    !pairNotice &&
+    !problem &&
+    !buyBad &&
+    (buyWei === 0n || gate === "ok") &&
+    step.s === "idle";
+  useAutoConfirm(readyToAutoLaunch, () => { void onLaunch(); });
+
+  const txHref = step.hash ? `https://basescan.org/tx/${step.hash}` : null;
+  const doneText = step.s === "done"
+    ? (step.token
+      ? `✓ Done: **${symUpper}** launched on Base. Token: \`${step.token}\` · [Basescan ↗](https://basescan.org/token/${step.token}) · [Markets ↗](/markets/base/${step.token}) · [DexScreener ↗](https://dexscreener.com/base/${step.token})${txHref ? ` · [Deploy tx ↗](${txHref})` : ""}`
+      : `✓ Done: **${symUpper}** launched on Base.${txHref ? ` [Deploy tx ↗](${txHref})` : ""}`)
+    : undefined;
+  useAutoReport(step.s, step.msg ?? "Launch failed.", txHref, {
+    sentSteps: ["sent"],
+    doneSteps: ["done"],
+    doneText,
+  });
 
   const inputCls = "w-full rounded-lg border border-[#1A1A2E] bg-[#050508] px-2.5 py-1.5 text-[13px] text-[#E2E8F0] outline-none focus:border-[#4FC3F7]/40";
   const sym = draft.symbol.trim().toUpperCase() || "TOKEN";
@@ -2648,16 +2698,16 @@ function QuadraLaunchCard({ result, account }: { result: QuadraLaunchResult; acc
           ) : (
             <button
               type="button"
-              onClick={onLaunch}
-              disabled={Boolean(problem) || buyBad || (buyWei > 0n && gate !== "ok") || step.s === "busy"}
+              onClick={() => { void onLaunch(); }}
+              disabled={Boolean(problem) || buyBad || (buyWei > 0n && gate !== "ok") || step.s === "signing" || step.s === "approving" || step.s === "sent"}
               className="w-full rounded-lg bg-[#4FC3F7] px-3 py-2 text-[14px] font-semibold text-[#050508] hover:bg-[#29ABE2] disabled:opacity-40 transition-colors"
             >
-              {step.s === "busy" ? (step.msg || "Launching...") : `Launch $${sym} / ${pair.symbol}${buyWei > 0n ? ` (+ ${buy} ${pair.symbol} buy)` : ""}`}
+              {step.s === "signing" || step.s === "approving" || step.s === "sent" ? (step.msg || "Launching...") : `Launch $${sym} / ${pair.symbol}${buyWei > 0n ? ` (+ ${buy} ${pair.symbol} buy)` : ""}`}
             </button>
           )}
 
           {step.s === "error" && step.msg && <p className="text-[12px] text-[#F87171]">{step.msg}</p>}
-          {step.s === "busy" && step.hash && (
+          {step.s === "sent" && step.hash && (
             <p className="text-[12px] text-[#94A3B8]">
               Tx submitted: <a href={`https://basescan.org/tx/${step.hash}`} target="_blank" rel="noreferrer" className="text-[#4FC3F7] hover:underline">{truncAddr(step.hash)}</a>
             </p>
@@ -2850,7 +2900,7 @@ export function ToolResultCard({ tool, result }: { tool: string; result: Record<
       const sym = (q.symbol ?? "").trim().toUpperCase();
       const title = sym ? `Launch $${sym} / ${q.pair || "ETH"}` : `Launch ${q.name || "token"} / ${q.pair || "ETH"}`;
       return (
-        <ActionStrip summary={title} chain="base" cta="Review & sign" defaultOpen>
+        <ActionStrip summary={title} chain="base" cta="Review & sign" confirmable>
           <QuadraLaunchCard result={q} account={account} />
         </ActionStrip>
       );

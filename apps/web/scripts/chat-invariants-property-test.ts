@@ -18,6 +18,7 @@ import {
   selectToolSubset,
 } from "../src/lib/chat/skill-router";
 import { resolveQuadraCryptoQuote } from "../src/lib/agent-coin";
+import { CONFIRMABLE_TOOLS } from "../src/lib/chat/confirm";
 
 let totalChecks = 0;
 function check(cond: unknown, msg: string): void {
@@ -98,6 +99,18 @@ const msg = (content: string) => [{ role: "user", content }];
   check(slashArgs.symbol === "ABV" && slashArgs.pair === "VIRTUALS", `Slash parse failed: ${JSON.stringify(slashArgs)}`);
   const inlineArgs = parseQuadraLaunchArgs("launch a token called BlueBot ($BLUEBOT) paired with VVV on Base");
   check(inlineArgs.name === "BlueBot" && inlineArgs.symbol === "BLUEBOT" && inlineArgs.pair === "VVV", `Inline parse failed: ${JSON.stringify(inlineArgs)}`);
+
+  // Bankr-style conversational follow-up after asking name/ticker + fee/firstBuy + confirmable
+  const bankrFollowUp = [
+    { role: "user", content: "launch me a token on base" },
+    { role: "assistant", content: "What name and ticker do you want for the token? Let me know if you also want a description or a specific pairing like ETH, VVV, VIRTUAL, USDC, or a Base stock." },
+    { role: "user", content: "BLUE ON VVV ($BOV) paired with VVV, 3% fee, first buy 10 VVV" },
+  ];
+  check(forcedToolFor(bankrFollowUp) === "prepare_quadra_launch", "Bankr-style follow-up not forced");
+  const bankrArgs = parseQuadraLaunchArgs(bankrFollowUp[2].content);
+  check(bankrArgs.name === "BLUE ON VVV" && bankrArgs.symbol === "BOV" && bankrArgs.pair === "VVV", `Bankr follow-up parse failed: ${JSON.stringify(bankrArgs)}`);
+  check(bankrArgs.fee === 30_000 && bankrArgs.firstBuy === "10", `Fee/firstBuy parse failed: ${JSON.stringify(bankrArgs)}`);
+  check(CONFIRMABLE_TOOLS.has("prepare_quadra_launch"), "prepare_quadra_launch missing from CONFIRMABLE_TOOLS");
 }
 
 // ── I2: No False Positives on Robinhood / Questions / Explanations ───────────
