@@ -62,6 +62,13 @@ ok("an address is not a hash", forcedToolFor(u("is 0x0b3e328455c4059EEb9e3f84b55
 // Milestone 3: Quadra v3 launch, Jobs Board & Agent Exchange
 ok("EN launch prompt forces prepare_quadra_launch", forcedToolFor(u("Launch a token called BlueBot ($BLUEBOT) paired with ETH on Base")) === "prepare_quadra_launch");
 ok("VI launch prompt forces prepare_quadra_launch", forcedToolFor(u("tạo token mới tên BlueBot trên Base")) === "prepare_quadra_launch");
+ok("structured name/ticker launch message forces prepare_quadra_launch", forcedToolFor(u("name: AGENT BY VIRTUALS\nticker: $ABV/VIRTUALS")) === "prepare_quadra_launch");
+ok("launch follow-up pair change forces prepare_quadra_launch", forcedToolFor([
+  { role: "user", content: "launch a token on Base" },
+  { role: "assistant", content: "Prepared Quadra v3 launch for your token paired with ETH on Base (8453)" },
+  { role: "user", content: "pair with VIRTUAL" },
+]) === "prepare_quadra_launch");
+ok("launch prompt with 0x pair address forces prepare_quadra_launch", forcedToolFor(u("launch a token called Foo ($FOO) paired with 0x0b3e328455c4059EEb9e3f84b5543F74E24e7E1b on Base")) === "prepare_quadra_launch");
 ok("Robinhood launch prompt does NOT force prepare_quadra_launch", forcedToolFor(u("launch a token on robinhood chain")) === null);
 ok("question about launching does NOT force prepare_quadra_launch", forcedToolFor(u("how do I launch a token on Base?")) === null);
 ok("EN jobs board prompt forces hub_jobs_board", forcedToolFor(u("show open jobs on the jobs board")) === "hub_jobs_board");

@@ -2850,7 +2850,7 @@ export function ToolResultCard({ tool, result }: { tool: string; result: Record<
       const sym = (q.symbol ?? "").trim().toUpperCase();
       const title = sym ? `Launch $${sym} / ${q.pair || "ETH"}` : `Launch ${q.name || "token"} / ${q.pair || "ETH"}`;
       return (
-        <ActionStrip summary={title} chain="base" cta="Review & sign">
+        <ActionStrip summary={title} chain="base" cta="Review & sign" defaultOpen>
           <QuadraLaunchCard result={q} account={account} />
         </ActionStrip>
       );

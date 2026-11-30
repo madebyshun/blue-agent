@@ -72,7 +72,7 @@ function VerdictChip({ pt }: { pt: Pt }) {
 }
 
 export function ActionStrip({
-  summary, chain, check, cta = "Review & sign", usd = null, confirmable = false, verb = "sign", children,
+  summary, chain, check, cta = "Review & sign", usd = null, confirmable = false, verb = "sign", defaultOpen = false, children,
 }: {
   /** "arm": a "yes" turns on an alert or automation (no transaction), and the
    *  replies say so instead of "Signing". */
@@ -89,9 +89,12 @@ export function ActionStrip({
    *  registers as pending. A revoke list, an alert or a B20 admin panel does
    *  not: "yes" there would have no single action to mean. */
   confirmable?: boolean;
+  /** Start expanded so interactive multi-field forms (e.g. QuadraLaunchCard)
+   *  show immediately instead of hiding behind a collapsed strip. */
+  defaultOpen?: boolean;
   children: ReactNode;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
   const [armed, setArmed] = useState(false);
   const [warned, setWarned] = useState(false);
   const [status, setStatus] = useState<AutoStatus | "waiting" | "stuck" | null>(null);

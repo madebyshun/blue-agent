@@ -89,9 +89,23 @@ export function forcedToolFor(messages: readonly { role: string; content: unknow
   const explaining = /^(why|how does|how do|explain|what does|what is a |what's a |can i )/.test(t.trim());
   if (!hasAddr && !explaining && t.length <= 160 && BRIEF_RE.test(t)) return "wallet_brief";
   if (!hasAddr && !explaining && t.length <= 160 && STOCK_BRIEF_RE.test(t)) return "stock_brief";
-  // Quadra v3 launch card on Base (8453) — exclude Robinhood Chain (no launchpad yet) and explanatory questions
-  if (!hasAddr && !explaining && t.length <= 180 && !/\b(robinhood|rh chain|on rh|4663)\b/.test(t) && !/\?$/.test(t.trim())
-    && /\b(launch|create|deploy)\s+(a\s+|my\s+|new\s+)?(token|coin|memecoin)\b|(?:tạo|phát hành|launch)\s+(?:một\s+)?(?:token|coin)\b/.test(t)) {
+  // Quadra v3 launch card on Base (8453) — exclude Robinhood Chain (no launchpad yet) and explanatory questions.
+  // Also force on structured launch follow-ups ("name: ...\nticker: $ABV/VIRTUALS", "pair with VIRTUAL")
+  // so Phase 1 never mimics a prior card reply in plain text without invoking the tool.
+  const launchExplicit = /\b(launch|create|deploy)\s+(a\s+|my\s+|new\s+)?(token|coin|memecoin)\b|(?:tạo|phát hành|launch)\s+(?:một\s+)?(?:token|coin)\b/.test(t);
+  const hasLaunchFields = /\b(name|tên)\s*[:=]/i.test(raw) && /\b(ticker|symbol|ký hiệu)\s*[:=]/i.test(raw);
+  const recentLaunchContext = messages.slice(-5, -1).some((m) => {
+    const c = typeof m.content === "string" ? m.content : "";
+    return /quadra\s*v3\s*launch|\b(launch|create|deploy)\s+(a\s+|my\s+|new\s+)?(token|coin|memecoin)\b|(?:tạo|phát hành|launch)\s+(?:một\s+)?(?:token|coin)\b/i.test(c);
+  });
+  const launchFollowUp = recentLaunchContext && (
+    /\b(name|tên|ticker|symbol|pair|paired|cặp)\s*[:=]/i.test(raw) ||
+    /\b(pair\s+(with|it\s+with|sang|với)|paired\s+with|change\s+pair\s+to|đổi\s+pair)\b/i.test(t) ||
+    /^\s*\$?[A-Za-z0-9]{2,11}\s*\/\s*\$?[A-Za-z0-9]{2,11}\s*$/.test(raw)
+  );
+  const isSafetyCheck = hasAddr && /\b(safe|scam|rug|honeypot|legit|risky|trust|simulate|dry[- ]?run|verdict|forensics)\b|an toàn|lừa đảo|mô phỏng/.test(t);
+  if (!explaining && !isSafetyCheck && t.length <= 240 && !/\b(robinhood|rh chain|on rh|4663)\b/.test(t) && !/\?$/.test(t.trim())
+    && (launchExplicit || hasLaunchFields || launchFollowUp)) {
     return "prepare_quadra_launch";
   }
   // Jobs Board & Agent Exchange read tools
