@@ -73,12 +73,12 @@ export function resolveQuadraCryptoQuote(input: string): QuadraCryptoQuote | und
  * when the caller put the pair inside the ticker field. Preserves explicit `rawPair` if given.
  */
 export function parseLaunchSymbolAndPair(rawSymbol: string, rawPair: string): { symbol: string; pair: string } {
-  const symClean = rawSymbol.trim().replace(/^\$/, "");
-  const pairClean = rawPair.trim();
+  const symClean = rawSymbol.trim().replace(/^\$+/, "");
+  const pairClean = rawPair.trim().replace(/^\$+/, "");
   const slash = symClean.indexOf("/");
   if (slash > 0 && slash < symClean.length - 1) {
-    const left = symClean.slice(0, slash).trim().replace(/^\$/, "");
-    const right = symClean.slice(slash + 1).trim().replace(/^\$/, "");
+    const left = symClean.slice(0, slash).trim().replace(/^\$+/, "");
+    const right = symClean.slice(slash + 1).trim().replace(/^\$+/, "");
     return {
       symbol: left.toUpperCase().slice(0, 11),
       pair: pairClean || right,

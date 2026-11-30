@@ -15,6 +15,8 @@
  *   - `dispatch` names tools and is injected ONLY when `hasTools === true`.
  */
 
+import { LAUNCH_EXPLICIT_RE, hasStructuredLaunchFields } from "./launch-intent";
+
 export type DomainSkillId =
   | "trade-wallet-alerts"
   | "markets-stocks"
@@ -224,8 +226,7 @@ export const DOMAIN_SKILLS: Record<DomainSkillId, DomainSkillDef> = {
       /\bquadra\b/i,
       /\buniswap\s*v4\b/i,
       /\b(launchpad|pons|flap|doppler|bankr|virtuals|clanker|zora|flaunch)\b/i,
-      /\b(launch|deploy|create|issue)\s+(a\s+|my\s+|new\s+)?(token|coin|memecoin)\b/i,
-      /\b(tạo|phát hành|launch)\s*(token|coin|memecoin)\b/i,
+      LAUNCH_EXPLICIT_RE,
       /\b(new tokens?|newly deployed|graduat\w*|just deployed|token mới)\b/i,
     ],
     facts: `## Skill: Quadra v3 (Base 8453 ONLY) & Ecosystem Launchpads (verified facts)
@@ -316,6 +317,7 @@ export function selectDomainSkills(
     for (const re of DOMAIN_SKILLS[id].patterns) {
       if (re.test(hay)) hits++;
     }
+    if (id === "quadra-launchpad" && hasStructuredLaunchFields(hay)) hits += 2;
     if (hits > 0) scored.push({ id, hits });
   }
 

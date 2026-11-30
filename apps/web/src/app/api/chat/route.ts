@@ -41,6 +41,7 @@ import { baseStockByTickerOrSymbol, dollarAmount, userDollarAmount } from "@/lib
 import { parseLaunchSymbolAndPair, resolveQuadraCryptoQuote } from "@/lib/agent-coin";
 import { githubContextFor } from "@/lib/chat/github-context";
 import { forcedToolFor, stockChainFromText, wantsMyAlerts } from "@/lib/chat/intents";
+import { parseQuadraLaunchArgs } from "@/lib/chat/launch-intent";
 import { NO_LIVE_SOURCE, WEEKEND_GAP_TEXT, looksLikeMarketData, marketCallsFor, marketHoursText } from "@/lib/chat/market-intents";
 import { selectDomainSkills, selectToolSubset, buildSelectedSkillsPrompt } from "@/lib/chat/skill-router";
 import { runInternalTool } from "@/lib/x402-internal-run";
@@ -2582,8 +2583,8 @@ interface VenicePhase1Resp {
 // connected wallet and takes no LLM-authored args. When `wantsWalletBalance`
 // already picked the tool, forcing the model to echo it back was a wasted
 // ~4-5s call; this replaces it with a zero-latency local stub.
-function forcedToolCall(name: string): VeniceToolCall {
-  return { id: `forced_${name}`, type: "function", function: { name, arguments: "{}" } };
+function forcedToolCall(name: string, args: Record<string, unknown> = {}): VeniceToolCall {
+  return { id: `forced_${name}`, type: "function", function: { name, arguments: JSON.stringify(args) } };
 }
 
 /** A market tool call decided in code, with its arguments (lib/chat/market-intents.ts). */
@@ -2600,23 +2601,40 @@ function routedMarketCalls(messages: readonly { role: string; content: unknown }
   return calls ? calls.map((c, i) => marketToolCall(c.name, c.args, i)) : null;
 }
 
-/** A Base token's contract from its symbol, via CoinGecko's own listing (the
- *  highest-ranked coin with exactly that symbol). Null when not found. */
-async function baseAddressForSymbol(symbol: string): Promise<string | null> {
-  try {
-    const s = await fetch(`https://api.coingecko.com/api/v3/search?query=${encodeURIComponent(symbol)}`, { signal: AbortSignal.timeout(6000) })
-      .then((r) => (r.ok ? r.json() : null)) as { coins?: { id: string; symbol: string; market_cap_rank: number | null }[] } | null;
-    const hit = (s?.coins ?? [])
-      .filter((c) => c.symbol.toLowerCase() === symbol.toLowerCase())
-      .sort((a, b) => (a.market_cap_rank ?? 1e9) - (b.market_cap_rank ?? 1e9))[0];
-    if (!hit) return null;
-    const c = await fetch(`https://api.coingecko.com/api/v3/coins/${hit.id}?localization=false&tickers=false&market_data=false&community_data=false&developer_data=false`, { signal: AbortSignal.timeout(6000) })
-      .then((r) => (r.ok ? r.json() : null)) as { platforms?: Record<string, string> } | null;
-    const a = c?.platforms?.base;
-    return a && /^0x[a-fA-F0-9]{40}$/.test(a) ? a : null;
-  } catch {
-    return null;
+/**
+ * Single shared zero-LLM deterministic tool router used by BOTH Venice and
+ * Virtuals branches (eliminates branch drift and cuts Quadra launch / wallet /
+ * alerts / market turns from ~3-5s Phase 1 LLM latency down to <1ms).
+ */
+function resolveDeterministicToolCalls(
+  cleanMessages: LLMMessage[],
+  payer: string | undefined,
+  disabledSkillsSet: ReadonlySet<string>,
+): VeniceToolCall[] | null {
+  const forced = forcedToolFor(cleanMessages);
+  if (forced === "prepare_quadra_launch" && !disabledSkillsSet.has("quadra-launchpad")) {
+    const last = cleanMessages[cleanMessages.length - 1];
+    const raw = last?.role === "user" && typeof last.content === "string" ? last.content : "";
+    return [forcedToolCall("prepare_quadra_launch", parseQuadraLaunchArgs(raw) as Record<string, unknown>)];
   }
+  const forceTool =
+    payer && (forced === "wallet_brief" || forced === "stock_brief")
+      ? forced
+      : payer && wantsWalletBalance(cleanMessages)
+      ? "check_wallet"
+      : payer && wantsMyAlerts(cleanMessages)
+        ? "my_alerts"
+        : undefined;
+  if (forceTool) return [forcedToolCall(forceTool)];
+  return routedMarketCalls(cleanMessages);
+}
+
+/** Guards any tool-free reply that hallucinates a card above/below. */
+const PHANTOM_CARD_RE = /\bcards?\b[^.\n]{0,40}\b(above|below)\b/i;
+const PHANTOM_CARD_NOTE =
+  "\n\n_(No card was built for this message — nothing ran. Ask again with the amount and both tokens, e.g. \"swap 1 USDC to ETH on Base\".)_";
+function guardPhantomCardText(text: string): string {
+  return PHANTOM_CARD_RE.test(text) ? text + PHANTOM_CARD_NOTE : text;
 }
 
 async function callVenicePhase1(
@@ -3411,8 +3429,8 @@ async function callVeniceStream(
           }
         }
         flush(true); // drain on stream end
-        if (/\bcards?\b[^.\n]{0,40}\b(above|below)\b/i.test(shownText)) {
-          emit({ delta: { text: "\n\n_(No card was built for this message — nothing ran. Ask again with the amount and both tokens, e.g. \"swap 1 USDC to ETH on Base\".)_" } });
+        if (PHANTOM_CARD_RE.test(shownText)) {
+          emit({ delta: { text: PHANTOM_CARD_NOTE } });
         }
         lengthNote();
       } finally {
@@ -3544,51 +3562,7 @@ function injectAttachments(messages: LLMMessage[], attachments: Attachment[], pr
   return msgs;
 }
 
-interface LLMResponse {
-  stop_reason: string;
-  content: Array<{
-    type:  string;
-    text?: string;
-    id?:   string;
-    name?: string;
-    input?: Record<string, unknown>;
-    // Anthropic web_search server tool emits these block types inside the
-    // same content array — we detect them to surface a trust chip in the UI.
-    tool_use_id?: string;
-    // For web_search_tool_result blocks, `content` is an array of search
-    // results { url, title, encrypted_content, page_age? }.
-    content?: Array<{
-      type?: string;
-      url?:  string;
-      title?: string;
-    }> | string;
-  }>;
-}
-
-interface WebSearchSource { url: string; title: string }
-
-/**
- * Extract the web_search results Anthropic baked into a Phase 1 response.
- * Returns an empty array when web_search wasn't used. Anthropic emits one
- * server_tool_use block + one web_search_tool_result block per search; the
- * URLs come from the result blocks. Deduplicates by URL because Anthropic
- * sometimes returns the same source in multiple searches per turn.
- */
-function extractWebSearchSources(resp: LLMResponse): WebSearchSource[] {
-  const seen = new Set<string>();
-  const out: WebSearchSource[] = [];
-  for (const block of resp.content) {
-    if (block.type !== "web_search_tool_result" || !Array.isArray(block.content)) continue;
-    for (const c of block.content) {
-      if (c?.type !== "web_search_result") continue;
-      const url = c.url?.trim();
-      if (!url || seen.has(url)) continue;
-      seen.add(url);
-      out.push({ url, title: (c.title ?? url).trim() });
-    }
-  }
-  return out.slice(0, 20); // hard cap
-}
+// (Anthropic-era LLMResponse / extractWebSearchSources removed — dead since Bankr→Virtuals migration)
 
 // ─── Route ────────────────────────────────────────────────────────────────────
 
@@ -3951,30 +3925,10 @@ export async function POST(req: NextRequest) {
     // `freeNoTools` drops the tool phase for the chat-only free tier: a
     // 0-credit message must never be able to invoke a paid Hub tool.
     if (!isE2EE && !knowledgeOnly && !freeNoTools) {
-      // Phase 1: detect tool intent (skipped for pure-knowledge commands).
-      // Force check_wallet when the user clearly asks for their wallet balance
-      // and a wallet is connected, so the wallet card reliably renders.
-      const briefForce = forcedToolFor(cleanMessages);
-      const forceTool =
-        payer && (briefForce === "wallet_brief" || briefForce === "stock_brief")
-          ? briefForce
-          : payer && wantsWalletBalance(cleanMessages)
-          ? "check_wallet"
-          : payer && wantsMyAlerts(cleanMessages)
-            ? "my_alerts"
-            : undefined;
-      // Forced tool → skip Phase 1 entirely: we already decided the tool and it
-      // takes no LLM-authored args, so a full detection round-trip would only
-      // echo back what we're forcing. Synthesize the tool_call locally instead.
-      // A market question gets its tool from code (lib/chat/market-intents.ts).
-      const marketCalls = forceTool ? null : routedMarketCalls(cleanMessages);
-      const outcome: Phase1Outcome = marketCalls
-        ? { status: "tools", toolCalls: marketCalls }
-        : forceTool
-        ? { status: "tools", toolCalls: [forcedToolCall(forceTool)] }
+      const deterministicCalls = resolveDeterministicToolCalls(cleanMessages, payer, disabledSkillsSet);
+      const outcome: Phase1Outcome = deterministicCalls
+        ? { status: "tools", toolCalls: deterministicCalls }
         : await detectToolCalls(
-            // An imperative trade ("swap 1 USDC to ETH") must reach its card
-            // tool; the model still writes the arguments (lib/chat/intents.ts).
             apiKey, effModelId, openaiMsgs, maxTok, autoSearch, forcedToolFor(cleanMessages) ?? undefined, undefined,
             hasConnectorTools ? mcpTools : [],
             allowedTools,
@@ -3985,20 +3939,15 @@ export async function POST(req: NextRequest) {
           hasConnectorTools ? mcpMap : undefined, deadlineAt,
         );
       }
-      // Detection broke → this request ends up carrying NO tools. Rebuild the
-      // prompt to say so before streaming, instead of falling through with a
-      // prompt that advertises a tool list nothing will run. This is the fourth
-      // tool-free path and the only one invisible at `hasHubTools` time.
       if (outcome.status === "unreachable") {
         openaiMsgs[0] = { role: "system", content: buildSystem(false, true) };
       }
-      // A live-data question no tool took is not answered from memory.
       if (looksLikeMarketData(lastUserText(openaiMsgs))) {
         await undoDebit?.();
         return textToSSE(NO_LIVE_SOURCE);
       }
       if (outcome.status === "none" && outcome.directText) {
-        return textToSSE(outcome.directText);
+        return textToSSE(guardPhantomCardText(outcome.directText));
       }
     }
 
@@ -4083,24 +4032,10 @@ export async function POST(req: NextRequest) {
   // mirrored by hand — so it is closed structurally rather than left true by
   // coincidence. Not currently firing; asserted by chat-tool-honesty-check.
   if (!knowledgeOnly && !freeNoTools) {
-    const briefForce = forcedToolFor(cleanMessages);
-    const forceTool =
-      payer && (briefForce === "wallet_brief" || briefForce === "stock_brief")
-        ? briefForce
-        : payer && wantsWalletBalance(cleanMessages)
-        ? "check_wallet"
-        : payer && wantsMyAlerts(cleanMessages)
-          ? "my_alerts"
-          : undefined;
-    // Forced tool → synthesize the tool_call and skip the Phase 1 LLM round-trip
-    // (see the Venice branch above for the full rationale).
-    const marketCalls = forceTool ? null : routedMarketCalls(cleanMessages);
-    const outcome: Phase1Outcome = marketCalls
-      ? { status: "tools", toolCalls: marketCalls }
-      : forceTool
-      ? { status: "tools", toolCalls: [forcedToolCall(forceTool)] }
+    const deterministicCalls = resolveDeterministicToolCalls(cleanMessages, payer, disabledSkillsSet);
+    const outcome: Phase1Outcome = deterministicCalls
+      ? { status: "tools", toolCalls: deterministicCalls }
       : await detectToolCalls(
-          // Imperative trade → its card tool, model-written args (lib/chat/intents.ts).
           virtualsKey, virtualsModel, openaiMsgs, virtualsMax, virtualsAutoSearch, forcedToolFor(cleanMessages) ?? undefined, cfg,
           hasConnectorTools ? mcpTools : [],
           allowedTools,
@@ -4111,20 +4046,15 @@ export async function POST(req: NextRequest) {
         hasConnectorTools ? mcpMap : undefined, deadlineAt,
       );
     }
-    // Same rebuild as the Venice branch. This is the path that hit the PAID
-    // tiers in prod share a204b617 — `fast` and `search` are Virtuals presets
-    // and both fabricated, which is why "gate the Free tier" would not have
-    // fixed anything.
     if (outcome.status === "unreachable") {
       openaiMsgs[0] = { role: "system", content: buildSystem(false, true) };
     }
-    // A live-data question no tool took is not answered from memory.
     if (looksLikeMarketData(lastUserText(openaiMsgs))) {
       await undoDebit?.();
       return textToSSE(NO_LIVE_SOURCE);
     }
     if (outcome.status === "none" && outcome.directText) {
-      return textToSSE(outcome.directText);
+      return textToSSE(guardPhantomCardText(outcome.directText));
     }
   }
   return callVeniceStream(

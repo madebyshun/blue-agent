@@ -22,6 +22,7 @@ import { BASE_STOCKS } from "@/lib/base-stocks/registry";
 import { COINBASE_BASE_STOCKS } from "@/lib/base-stocks/coinbase-list";
 import { RWA_TOKENS } from "@/lib/robinhood/rwa-registry";
 import { nyseMarketStatus } from "@/lib/market-hours";
+import { LAUNCH_EXPLICIT_RE, hasStructuredLaunchFields } from "./launch-intent";
 
 export interface MarketCall { name: string; args: Record<string, unknown> }
 
@@ -61,12 +62,13 @@ export function stockTickersIn(raw: string): string[] {
     if (!STOCK_TICKERS.has(baseSym)) continue;
     if (CRYPTO_FIRST.has(up) && !hasB20Suffix && !explicitStockContext) continue;
     const isExactCap = w === up || (w.endsWith("c") && w.slice(0, -1) === w.slice(0, -1).toUpperCase());
-    if (isExactCap && !WORDISH.has(baseSym)) {
+    const around = raw.slice(Math.max(0, m.index! - 12), m.index! + w.length + 22).toLowerCase();
+    const marketAround = /price|giá|quote|on base|on robinhood|on rh|stock|drift|compare|vs|audit|risk/.test(around);
+    if (isExactCap && (!WORDISH.has(baseSym) || (baseSym.length >= 3 && marketAround))) {
       if (!out.includes(baseSym)) out.push(baseSym);
       continue;
     }
-    const around = raw.slice(Math.max(0, m.index! - 12), m.index! + w.length + 22).toLowerCase();
-    if (!WORDISH.has(baseSym) && /price|giá|quote|on base|on robinhood|on rh|stock|drift|compare|vs|audit|risk/.test(around)) {
+    if (!WORDISH.has(baseSym) && marketAround) {
       if (!out.includes(baseSym)) out.push(baseSym);
     }
   }
@@ -107,7 +109,7 @@ export function marketCallsFor(messages: readonly { role: string; content: unkno
   if (t.length > 200) return null;
   // Actions and alerts have their own tools; explanations are the model's.
   if (/^(please\s+|hãy\s+|giúp mình\s+|giúp tôi\s+)?(buy|sell|swap|send|bridge|convert|trade|transfer|pay|revoke|launch|deploy|create|mua|bán|đổi|chuyển|gửi|tạo|phát hành)\b/.test(t)) return null;
-  if (/\b(launch|deploy|create|issue)\s+(a\s+|my\s+|new\s+)?(token|coin|memecoin)\b/.test(t)) return null;
+  if (LAUNCH_EXPLICIT_RE.test(t) || hasStructuredLaunchFields(raw)) return null;
   if (/\b(alert me|notify me|tell me when|ping me|báo tôi|nhắc tôi)\b/.test(t)) return null;
   // "…and buy $1 there": a trade inside the question belongs to the trade tools.
   if (/\b(buy|sell|swap|mua|bán)\b.*(\$\s?\d|\d+(\.\d+)?\s?(usdc|usd|eth|đô))/.test(t)) return null;
