@@ -20,7 +20,7 @@ on:
       - "apps/web/scripts/semantic-smoke.ts"
       - ".github/workflows/rh-rwa-semantic-smoke.yml"
   schedule:
-    - cron: "0 */6 * * *"   # every 6h against prod
+    - cron: "0 6 * * *"     # daily against prod (reduced from 6h on 2026-12-01 to cut Vercel/KV cost)
   workflow_dispatch:
 
 jobs:

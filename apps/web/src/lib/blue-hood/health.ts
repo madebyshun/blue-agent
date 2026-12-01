@@ -22,22 +22,20 @@ import { kvGetProbe } from "@/lib/kv";
 import { KV_SNAPSHOT_LATEST, KV_POLL_HEARTBEAT } from "./kv-keys";
 import type { HoodSnapshot } from "./types";
 
-/** The cron cadence (see vercel.json — poll runs once every 5 min). */
-export const POLL_INTERVAL_S = 300;
+/** The cron cadence (see vercel.json — poll runs once every 30 min since 2026-12-01 cost cut). */
+export const POLL_INTERVAL_S = 1800;
 
 /**
  * Freshness bands (seconds), measured against snapshot.started_at.
- *   • ≤ HEALTHY: fine. A cycle itself can take ~246s, so one interval of slack
- *     on top of the cadence is normal — hence ~2 intervals before we even warn.
+ *   • ≤ HEALTHY: fine. A cycle itself can take ~246s, so ~2.2 intervals of
+ *     slack on top of the cadence is normal before we warn.
  *   • ≤ LAGGING: one fully-missed cycle. Still `ok`, but surfaced as a warning.
  *   • >  LAGGING: not ok. Something stopped producing snapshots.
- * STALLED aligns with the board's existing 15-min StaleBanner so the UI's amber
- * and this module's "not ok" flip at the same moment.
  */
-export const HEALTHY_MAX_AGE_S = 660; // ~2.2 intervals
-export const LAGGING_MAX_AGE_S = 900; // 15 min — matches HoodClient StaleBanner
+export const HEALTHY_MAX_AGE_S = 3960; // ~2.2 intervals (66 min)
+export const LAGGING_MAX_AGE_S = 5400; // 3 intervals (90 min)
 /** Heartbeat older than this ⇒ the cron route itself has stopped firing. */
-export const HEARTBEAT_STALE_AGE_S = 660;
+export const HEARTBEAT_STALE_AGE_S = 3960;
 
 export type EngineStatus =
   | "healthy"       // fresh snapshot — all good

@@ -2,10 +2,6 @@
   "crons": [
     {
       "path": "/api/cron/blue-hood/poll",
-      "schedule": "*/5 * * * *"
-    },
-    {
-      "path": "/api/cron/blue-hood/sparkline-refresh",
       "schedule": "*/30 * * * *"
     },
     {
@@ -13,56 +9,20 @@
       "schedule": "7 * * * *"
     },
     {
-      "path": "/api/cron/user-tasks",
-      "schedule": "*/5 * * * *"
-    },
-    {
-      "path": "/api/cron/watches",
-      "schedule": "*/5 * * * *"
-    },
-    {
-      "path": "/api/cron/acp-poll",
-      "schedule": "*/2 * * * *"
-    },
-    {
-      "path": "/api/cron/brief",
-      "schedule": "3 * * * *"
-    },
-    {
-      "path": "/api/cron/hub-index",
-      "schedule": "*/10 * * * *"
-    },
-    {
-      "path": "/api/cron/hub-providers",
-      "schedule": "17 4 * * *"
-    },
-    {
       "path": "/api/cron/stock-actions",
-      "schedule": "7,37 * * * *"
-    },
-    {
-      "path": "/api/cron/agent-feedback",
-      "schedule": "21,51 * * * *"
+      "schedule": "7 */6 * * *"
     },
     {
       "path": "/api/cron/market-sparks",
-      "schedule": "3,18,33,48 * * * *"
-    },
-    {
-      "path": "/api/cron/x-drafts",
-      "schedule": "0 0,6,13 * * *"
+      "schedule": "3 * * * *"
     },
     {
       "path": "/api/cron/weekend",
-      "schedule": "12 * * * 0,1,2,3"
+      "schedule": "12 */3 * * 0,1,2,3"
     },
     {
       "path": "/api/cron/stock-coverage",
-      "schedule": "4,14,24,34,44,54 * * * *"
-    },
-    {
-      "path": "/api/cron/markets-intel",
-      "schedule": "15 * * * *"
+      "schedule": "4 */2 * * *"
     }
   ]
 }

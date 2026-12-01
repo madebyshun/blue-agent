@@ -25,7 +25,8 @@ import { SEL_BUY_TAX, SEL_SELL_TAX, SEL_BLACKLISTS } from "../src/lib/token-tax"
 import { BASE_STOCKS } from "../src/lib/base-stocks/registry";
 import { RWA_TOKENS } from "../src/lib/robinhood/rwa-registry";
 import { kvSet, kvDel } from "../src/lib/kv";
-import { KV_BASE_ROWS_LATEST, KV_SNAPSHOT_LATEST } from "../src/lib/blue-hood/kv-keys";
+import { BASE_ROWS_MAX_AGE_MS, KV_BASE_ROWS_LATEST, KV_SNAPSHOT_LATEST } from "../src/lib/blue-hood/kv-keys";
+import { HEALTHY_MAX_AGE_S } from "../src/lib/blue-hood/health";
 import { POST as rhPreparePOST } from "../src/app/api/robinhood/router/swap-prepare/route";
 import { ROBINHOOD_SWAP_ROUTER_ABI } from "../src/lib/robinhood/swap";
 
@@ -214,9 +215,9 @@ async function run(input: Parameters<typeof preTradeCheck>[0]) {
   ok("an RH stock token with no RH desk snapshot → WARN DRIFT_UNAVAILABLE, never a guessed drift",
     c.verdict === "WARN" && c.reasons.some((r) => r.code === "DRIFT_UNAVAILABLE") && !c.reasons.some((r) => r.code === "RH_ORACLE_GAP_PAUSED") && !/weekend/.test(texts(c)), texts(c));
   const rhRow = (o: Record<string, unknown>) => ({ ticker: RH_STOCK.ticker, chain: "robinhood", contract: RH_STOCK.contract, dex_source: "pool_rate", verdict: "HOLD", ...o });
-  await kvSet(KV_SNAPSHOT_LATEST, { started_at: new Date(Date.now() - 60 * 60 * 1000).toISOString(), tickers: [rhRow({ drift_pct: 4.2 })] });
+  await kvSet(KV_SNAPSHOT_LATEST, { started_at: new Date(Date.now() - HEALTHY_MAX_AGE_S * 1000 - 60_000).toISOString(), tickers: [rhRow({ drift_pct: 4.2 })] });
   c = await run({ chain: "robinhood", kind: "swap", token: RH_STOCK.contract, now: WEEKDAY });
-  ok("an hour-old RH desk → unavailable, not a stale drift", c.reasons.some((r) => r.code === "DRIFT_UNAVAILABLE") && !/4\.20%/.test(texts(c)), texts(c));
+  ok("a stale RH desk → unavailable, not a stale drift", c.reasons.some((r) => r.code === "DRIFT_UNAVAILABLE") && !/4\.20%/.test(texts(c)), texts(c));
   await kvSet(KV_SNAPSHOT_LATEST, { started_at: new Date().toISOString(), tickers: [rhRow({ drift_pct: 4.2, dex_source: undefined })] });
   c = await run({ chain: "robinhood", kind: "swap", token: RH_STOCK.contract, now: WEEKDAY });
   ok("an RH row recorded before the price fix (quarantined) → unavailable", c.reasons.some((r) => r.code === "DRIFT_UNAVAILABLE") && !/4\.20%/.test(texts(c)), texts(c));
@@ -261,9 +262,9 @@ async function run(input: Parameters<typeof preTradeCheck>[0]) {
   await kvSet(KV_SNAPSHOT_LATEST, { tickers: [{ chain: "base", contract: NVDA.token, drift_pct: 9.9 }] });
   c = await run({ chain: "base", kind: "swap", token: NVDA.token, now: WEEKDAY });
   ok("…a Base-looking row in the RH desk's snapshot is ignored", /unavailable/.test(texts(c)) && !/9\.90%/.test(texts(c)), texts(c));
-  await kvSet(KV_BASE_ROWS_LATEST, { started_at: new Date(Date.now() - 60 * 60 * 1000).toISOString(), rows: [{ chain: "base", contract: NVDA.token, drift_pct: 3.1 }] });
+  await kvSet(KV_BASE_ROWS_LATEST, { started_at: new Date(Date.now() - BASE_ROWS_MAX_AGE_MS - 60_000).toISOString(), rows: [{ chain: "base", contract: NVDA.token, drift_pct: 3.1 }] });
   c = await run({ chain: "base", kind: "swap", token: NVDA.token, now: WEEKDAY });
-  ok("an hour-old Base desk → unavailable, not a stale drift", /unavailable/.test(texts(c)) && !/3\.10%/.test(texts(c)), texts(c));
+  ok("a stale Base desk → unavailable, not a stale drift", /unavailable/.test(texts(c)) && !/3\.10%/.test(texts(c)), texts(c));
   await kvSet(KV_BASE_ROWS_LATEST, { started_at: new Date().toISOString(), rows: [{ chain: "base", contract: NVDA.token, drift_pct: 3.1 }] });
   c = await run({ chain: "base", kind: "swap", token: NVDA.token, now: WEEKDAY });
   ok("a measured +3.10% drift → WARN naming the number and its source", c.verdict === "WARN" && /\+3\.10%/.test(texts(c)) && /Blue Hood/.test(texts(c)), texts(c));
