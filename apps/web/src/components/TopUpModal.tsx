@@ -15,6 +15,7 @@ import { useState } from "react";
 import { useAccount, useWriteContract, useSwitchChain } from "wagmi";
 import { parseUnits } from "viem";
 import { useWallet } from "@/hooks/useWallet";
+import { CreditFundingHelp } from "./CreditFundingHelp";
 import { WalletPickerModal } from "@/components/WalletPicker";
 import {
   CREDIT_PACKS,
@@ -161,7 +162,7 @@ export default function TopUpModal({
       onClick={close}
     >
       <div
-        className="w-full max-w-sm rounded-2xl border border-[#1A1A2E] bg-[#0D0D1A] shadow-2xl shadow-black/80 overflow-hidden"
+        className="w-full max-w-sm rounded-2xl border border-[#1A1A2E] bg-[#0D0D1A] shadow-2xl shadow-black/80 max-h-[calc(100dvh-2rem)] overflow-y-auto"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -209,6 +210,9 @@ export default function TopUpModal({
           </div>
         ) : (
           <>
+            {phase === "idle" && !txHash && !picker && (
+              <CreditFundingHelp chainId={chainId} ready={isConnected && !!address} />
+            )}
             {/* ── Pack grid ─────────────────────────────────────────── */}
             <div className="p-4 grid grid-cols-2 gap-2.5">
               {CREDIT_PACKS.map((pack) => {
