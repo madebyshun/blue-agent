@@ -27,6 +27,14 @@ export function CreditFundingHelp({ chainId, ready }: { chainId?: number; ready:
         href="https://www.bitpont.com/bridge/solana/usdc/base/usdc/#bridgeTicket">
         Bridge USDC from Solana ↗
       </a>
+      <a className="block py-2 underline" target="_blank" rel="noopener noreferrer"
+        href="https://www.bitpont.com/bridge/arbitrum/usdc/base/usdc/#bridgeTicket">
+        Bridge Arbitrum USDC ↗
+      </a>
+      <a className="block py-2 underline" target="_blank" rel="noopener noreferrer"
+        href="https://www.bitpont.com/bridge/evm-56/usdc/base/usdc/#bridgeTicket">
+        Bridge Binance-Peg USDC on BNB Smart Chain ↗
+      </a>
     </details>
   );
 }

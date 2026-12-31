@@ -21,8 +21,10 @@ try {
   assert.deepEqual(Array.from(html.matchAll(/href="([^"]+)"/g), m => m[1]), [
     "https://www.bitpont.com/swap/base/eth/usdc/#swap-workspace",
     "https://www.bitpont.com/bridge/solana/usdc/base/usdc/#bridgeTicket",
+    "https://www.bitpont.com/bridge/arbitrum/usdc/base/usdc/#bridgeTicket",
+    "https://www.bitpont.com/bridge/evm-56/usdc/base/usdc/#bridgeTicket",
   ]);
-  assert.equal(html.match(/rel="noopener noreferrer"/g)?.length, 2);
+  assert.equal(html.match(/rel="noopener noreferrer"/g)?.length, 4);
   assert.doesNotMatch(html, /0x[a-f0-9]{40}|<form|<button/i);
 } finally {
   if (original === undefined) delete process.env.NEXT_PUBLIC_CREDIT_FUNDING;
