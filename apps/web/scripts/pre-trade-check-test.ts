@@ -301,18 +301,32 @@ async function run(input: Parameters<typeof preTradeCheck>[0]) {
     const env = (await res.json()) as { result?: { content?: { text?: string }[]; isError?: boolean } };
     return { text: env.result?.content?.[0]?.text ?? "", isError: env.result?.isError === true };
   };
+  // MCP v2 charges for swap_prepare. Check the unpaid response separately,
+  // then exercise its actual builder and policy with the local quote fixtures.
+  const { buildSwapTx, withPreTradeCheck } = await import("../src/lib/tx-build");
+  const checkedSwap = async (args: Record<string, unknown>) => {
+    try {
+      const text = await withPreTradeCheck("swap", args, () => buildSwapTx(args));
+      return { text, isError: false };
+    } catch (error) {
+      return { text: error instanceof Error ? error.message : String(error), isError: true, code: (error as { code?: string })?.code };
+    }
+  };
   const W = "0x1111111111111111111111111111111111111111";
   const R = "0x2222222222222222222222222222222222222222";
   let before = outbound.length;
-  let r = await call("blue_swap_tx", { chain: "base", fromAddress: W, tokenIn: "ETH", tokenOut: HONEYPOT, amountIn: "0.01" });
-  ok("blue_swap_tx into a measured honeypot → [PRE_TRADE_BLOCK]", r.isError && r.text.startsWith("[PRE_TRADE_BLOCK]"), r.text.slice(0, 160));
+  const sample = { chain: "base", fromAddress: W, tokenIn: "ETH", tokenOut: HONEYPOT, amountIn: "0.01" };
+  const unpaid = await call("swap_prepare", sample);
+  ok("swap_prepare requires payment before building", unpaid.isError && JSON.parse(unpaid.text).x402Version === 2);
+  let r = await checkedSwap(sample);
+  ok("swap_prepare into a measured honeypot → [PRE_TRADE_BLOCK]", r.isError && r.code === "PRE_TRADE_BLOCK", r.text.slice(0, 160));
   ok("…refused before any quote or calldata was requested", outbound.length === before, outbound.slice(before).join(", "));
 
   before = outbound.length;
-  r = await call("blue_send_tx", { chain: "base", fromAddress: W, toAddress: R, token: IMPOSTOR_USDC, amount: "1" });
+  r = await call("send_prepare", { chain: "base", fromAddress: W, toAddress: R, token: IMPOSTOR_USDC, amount: "1" });
   let body: { check?: { verdict?: string; instruction?: string }; action?: { id?: string } } = {};
   try { body = JSON.parse(r.text); } catch { /* shown below */ }
-  ok("blue_send_tx of an impostor → built, with check.verdict WARN", !r.isError && body.check?.verdict === "WARN", r.text.slice(0, 160));
+  ok("send_prepare of an impostor → built, with check.verdict WARN", !r.isError && body.check?.verdict === "WARN", r.text.slice(0, 160));
   ok("…and the WARN carries the instruction to ask the user", /explicit yes/.test(body.check?.instruction ?? ""));
   ok("…and it became an action record", typeof body.action?.id === "string");
   if (body.action?.id) {
@@ -321,43 +335,43 @@ async function run(input: Parameters<typeof preTradeCheck>[0]) {
     ok("…whose record keeps what the check said", rec.status === "found" && rec.record.check?.verdict === "WARN" && (rec.record.check?.reasons.length ?? 0) > 0);
   }
 
-  // blue_swap_tx on Robinhood Chain, ETH → token. swap-prepare's buy/sell modes
+  // swap_prepare on Robinhood Chain, ETH → token. swap-prepare's buy/sell modes
   // 400 "fee tier required" without the pool's fee; the builder used to read the
   // quote's estimate and drop its `pool.fee`, so every ETH↔token build failed.
   rhQuote = { ok: true, hasPool: true, pool: { address: A(0x3001), fee: 3000 }, estimate: { amountOut: 2, direction: "buy" } };
   rhPrepareBodies = [];
-  r = await call("blue_swap_tx", { chain: "robinhood", fromAddress: W, tokenIn: "ETH", tokenOut: RH_UNLISTED, amountIn: "0.01" });
+  r = await checkedSwap({ chain: "robinhood", fromAddress: W, tokenIn: "ETH", tokenOut: RH_UNLISTED, amountIn: "0.01" });
   try { body = JSON.parse(r.text); } catch { body = {}; }
   const rhSwap = (body as { swap?: { data?: `0x${string}` } }).swap;
   let decoded: { functionName?: string; args?: readonly unknown[] } = {};
   try { decoded = rhSwap?.data ? decodeFunctionData({ abi: ROBINHOOD_SWAP_ROUTER_ABI, data: rhSwap.data }) : {}; } catch { decoded = {}; }
   // swapExactInputSingleETH(tokenOut, fee, amountOutMinimum, recipient, deadline)
   const params = { fee: decoded.args?.[1] as number | undefined, amountOutMinimum: decoded.args?.[2] as bigint | undefined };
-  ok("blue_swap_tx RH ETH→token: the quote's fee tier reaches swap-prepare and the swap BUILDS",
+  ok("swap_prepare RH ETH→token: the quote's fee tier reaches swap-prepare and the swap BUILDS",
     !r.isError && rhPrepareBodies[0]?.fee === 3000 && params.fee === 3000, r.text.slice(0, 200));
   ok("…floored from the estimate (3% default), never amountOutMinimum 0",
     typeof params.amountOutMinimum === "bigint" && params.amountOutMinimum > 193n * 10n ** 16n && params.amountOutMinimum < 195n * 10n ** 16n,
     String(params.amountOutMinimum));
   rhQuote = { ok: true, hasPool: true, pool: { address: A(0x3001), fee: 3000 }, estimate: { amountOut: 1500, direction: "sell" } };
   rhPrepareBodies = [];
-  r = await call("blue_swap_tx", { chain: "robinhood", fromAddress: W, tokenIn: RH_UNLISTED, tokenOut: "ETH", amountIn: "5" });
-  ok("blue_swap_tx RH token→ETH: built with the fee tier too",
+  r = await checkedSwap({ chain: "robinhood", fromAddress: W, tokenIn: RH_UNLISTED, tokenOut: "ETH", amountIn: "5" });
+  ok("swap_prepare RH token→ETH: built with the fee tier too",
     !r.isError && rhPrepareBodies[0]?.fee === 3000 && r.text.includes('"ok": true'), r.text.slice(0, 200));
   rhQuote = { ok: true, hasPool: false, note: "No Uniswap V3 WETH pool exists for this token on Robinhood Chain yet." };
   rhPrepareBodies = [];
-  r = await call("blue_swap_tx", { chain: "robinhood", fromAddress: W, tokenIn: "ETH", tokenOut: RH_UNLISTED, amountIn: "0.01" });
+  r = await checkedSwap({ chain: "robinhood", fromAddress: W, tokenIn: "ETH", tokenOut: RH_UNLISTED, amountIn: "0.01" });
   ok("…no pool → NO_ROUTE, and swap-prepare is never asked", r.text.includes("NO_ROUTE") && rhPrepareBodies.length === 0, r.text.slice(0, 200));
   rhQuote = { ok: true, hasPool: true, pool: { address: A(0x3001), fee: 3000 }, estimate: { amountOut: null, direction: "buy" } };
   rhPrepareBodies = [];
-  r = await call("blue_swap_tx", { chain: "robinhood", fromAddress: W, tokenIn: "ETH", tokenOut: RH_UNLISTED, amountIn: "0.01" });
+  r = await checkedSwap({ chain: "robinhood", fromAddress: W, tokenIn: "ETH", tokenOut: RH_UNLISTED, amountIn: "0.01" });
   ok("…a pool but no price → NO_QUOTE, never an unbounded build", r.text.includes("NO_QUOTE") && rhPrepareBodies.length === 0, r.text.slice(0, 200));
 
   bridgeCost = BRIDGE_BLOCK_COST_PERCENT + 10;
-  r = await call("blue_bridge_tx", { fromChain: "base", toChain: "robinhood", fromAddress: W, token: "ETH", amount: "0.001" });
-  ok("blue_bridge_tx whose measured cost is over the limit → [PRE_TRADE_BLOCK], no tx in the reply",
+  r = await call("bridge_prepare", { fromChain: "base", toChain: "robinhood", fromAddress: W, token: "ETH", amount: "0.001" });
+  ok("bridge_prepare whose measured cost is over the limit → [PRE_TRADE_BLOCK], no tx in the reply",
     r.isError && r.text.startsWith("[PRE_TRADE_BLOCK]") && !r.text.includes('"tx"'), r.text.slice(0, 160));
   bridgeCost = 0.3;
-  r = await call("blue_bridge_tx", { fromChain: "base", toChain: "robinhood", fromAddress: W, token: "ETH", amount: "0.5" });
+  r = await call("bridge_prepare", { fromChain: "base", toChain: "robinhood", fromAddress: W, token: "ETH", amount: "0.5" });
   try { body = JSON.parse(r.text); } catch { body = {}; }
   ok("a cheap bridge → built, check.verdict PASS", !r.isError && body.check?.verdict === "PASS", r.text.slice(0, 160));
 
@@ -378,7 +392,7 @@ async function run(input: Parameters<typeof preTradeCheck>[0]) {
   }
   // Both RH cards floor the signed swap from a GeckoTerminal estimate. When the
   // quote has a pool but no price, they used to sign amountOutMinimum 0 — the
-  // unbounded trade blue_swap_tx refuses as NO_QUOTE. No price ⇒ no button, and
+  // unbounded trade swap_prepare refuses as NO_QUOTE. No price ⇒ no button, and
   // no `0n` fallback at the signature.
   for (const [file, gate] of [
     ["src/app/app/bank/RhSwapCard.tsx", /const valid = [^;]*!noFloor\b/],

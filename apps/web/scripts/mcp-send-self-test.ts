@@ -1,5 +1,5 @@
 /**
- * mcp-send-self-test — blue_send_tx refuses a send from a wallet to itself
+ * mcp-send-self-test — send_prepare refuses a send from a wallet to itself
  * (plan §1 fix 5, 2026-09-30).
  *
  * On one chain that transfer moves nothing and still costs gas, and when an
@@ -26,7 +26,7 @@ async function send(args: Record<string, unknown>) {
   const res = await POST(new NextRequest("https://blueagent.dev/api/mcp", {
     method: "POST",
     headers: { "content-type": "application/json", accept: "application/json" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "blue_send_tx", arguments: args } }),
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "send_prepare", arguments: args } }),
   }));
   const env = (await res.json()) as { result?: { content?: { text?: string }[]; isError?: boolean } };
   return { text: env.result?.content?.[0]?.text ?? "", isError: env.result?.isError === true };
